@@ -100,7 +100,7 @@ def covering_days(event,info):
         if 0<=position and (not duration or position<duration):days.add(str(m.get('started') or m.get('scheduled'))[:10])
     return sorted(days)
 
-def auto_time(event,cache_dir,search=True,probe_fn=None,search_fn=None):
+def auto_time(event,cache_dir,search=True,probe_fn=None,search_fn=None,search_titles=True):
     probe_fn=probe_fn or (lambda url:probe(url,cache_dir));search_fn=search_fn or search_recordings
     streams=list(event.get('streams') or []);messages=[];added=updated=0
     for s in streams:
@@ -137,7 +137,7 @@ def auto_time(event,cache_dir,search=True,probe_fn=None,search_fn=None):
         candidates=list((event.get('discovery') or {}).get('candidates') or [])
         used_search=False
         # Search only when no explicit source can be timed, not over a user's links.
-        if not candidates and not streams:
+        if search_titles and not candidates and not streams:
             try:candidates=search_fn(event);used_search=True
             except ValueError as e:messages.append(str(e))
         known={canonical(s['url']) for s in streams}|feed_recordings;seen=set();todo=[]
@@ -165,7 +165,7 @@ def auto_time(event,cache_dir,search=True,probe_fn=None,search_fn=None):
             inspected.extend(pool.map(inspect,expanded[:10]))
             # A stale webcast link must not prevent a title search for events
             # without a user-supplied recording.
-            if not used_search and candidates and not streams and not any(info and info.get('startEstimate') and covering_days(event,info) for c,info in inspected):
+            if search_titles and not used_search and candidates and not streams and not any(info and info.get('startEstimate') and covering_days(event,info) for c,info in inspected):
                 try:
                     fallback=[]
                     for c in search_fn(event):

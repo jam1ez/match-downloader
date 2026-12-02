@@ -43,7 +43,13 @@ final class LibraryStore {
         capabilityError = library.ffmpeg ? nil : "FFmpeg isn’t installed. Install FFmpeg, then reopen the app to download matches."
         let old = Dictionary(uniqueKeysWithValues: clips.map { ($0.id, $0.status) })
         // Stable IDs preserve table selection and row identity while values update in place.
-        if clips != library.clips { clips = library.clips; clipsVersion &+= 1 }; storage = library.storage; free = library.free
+        if clips != library.clips {
+            // Progress ticks every poll while downloading; only other changes rebuild schedule rows and scouting picks.
+            let structural = !LibraryStore.sameIgnoringProgress(clips, library.clips)
+            clips = library.clips
+            if structural { clipsVersion &+= 1 }
+        }
+        storage = library.storage; free = library.free
         NSApplication.shared.dockTile.badgeLabel = activeCount == 0 ? nil : String(activeCount)
         if ready {
             for clip in clips where old[clip.id] != nil && old[clip.id] != clip.status && ["ready", "needs_review", "failed"].contains(clip.status) {
@@ -52,6 +58,14 @@ final class LibraryStore {
         }
         ready = true
         message = "\(Format.plural(clips.filter { $0.status == "ready" }.count, "saved match", "saved matches")), \(Format.size(free)) free"
+    }
+    nonisolated static func sameIgnoringProgress(_ a: [Clip], _ b: [Clip]) -> Bool {
+        guard a.count == b.count else { return false }
+        return zip(a, b).allSatisfy { x, y in
+            var x = x, y = y
+            x.progress = nil; y.progress = nil
+            return x == y
+        }
     }
     func poll() async {
         let id = UUID(); pollingUsers.insert(id)
@@ -72,6 +86,20 @@ final class LibraryStore {
         while !Task.isCancelled { do { try await Task.sleep(for: .seconds(1)) } catch { break } }
         pollingUsers.remove(id)
         if pollingUsers.isEmpty { pollingTask?.cancel(); pollingTask = nil }
+    }
+    @ObservationIgnored private var backgroundWatch: Task<Void, Never>?
+    /// With the window closed (or the app in the background) nothing calls `poll()`, so finished downloads would
+    /// never notify and the Dock badge would stay stale. This keeps a slow check going while downloads are active.
+    func startBackgroundWatch() {
+        guard backgroundWatch == nil else { return }
+        backgroundWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                guard let self else { return }
+                guard self.pollingTask == nil, self.activeCount > 0 else { continue }
+                try? await self.refresh()
+            }
+        }
     }
     func perform(_ operation: @escaping @MainActor (APIClient) async throws -> Void) {
         guard let client, !busy else { return }

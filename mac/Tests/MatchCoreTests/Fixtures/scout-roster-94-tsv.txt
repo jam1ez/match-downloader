@@ -1,0 +1,95 @@
+Team Number	Team Name	Organization	Location
+0042B	Bot 1	Academy 1	Seattle, WA, USA
+50881a	Bot 2	Academy 2	Seattle, WA, USA
+10f	Bot 3	Academy 3	Surrey, BC, Canada
+1004A	Bot 4	Academy 4	Seattle, WA, USA
+1005B	Bot 5	School 5, Robotics	Seattle, WA, USA
+1006C	Bot 6	Academy 6	Surrey, BC, Canada
+1007D	Bot 7	Academy 7	Seattle, WA, USA
+1008A	Bot 8	Academy 8	Seattle, WA, USA
+1009B	Bot 9	Academy 9	Surrey, BC, Canada
+1010C	Bot 10	School 10, Robotics	Seattle, WA, USA
+1011D	Bot 11	Academy 11	Seattle, WA, USA
+1012A	Bot 12	Academy 12	Surrey, BC, Canada
+1013B	Bot 13	Academy 13	Seattle, WA, USA
+1014C	Bot 14	Academy 14	Seattle, WA, USA
+1015D	Bot 15	School 15, Robotics	Surrey, BC, Canada
+1016A	Bot 16	Academy 16	Seattle, WA, USA
+1017B	Bot 17	Academy 17	Seattle, WA, USA
+1018C	Bot 18	Academy 18	Surrey, BC, Canada
+1019D	Bot 19	Academy 19	Seattle, WA, USA
+1020A	Bot 20	School 20, Robotics	Seattle, WA, USA
+1021B	Bot 21	Academy 21	Surrey, BC, Canada
+1022C	Bot 22	Academy 22	Seattle, WA, USA
+1023D	Bot 23	Academy 23	Seattle, WA, USA
+1024A	Bot 24	Academy 24	Surrey, BC, Canada
+1025B	Bot 25	School 25, Robotics	Seattle, WA, USA
+1026C	Bot 26	Academy 26	Seattle, WA, USA
+1027D	Bot 27	Academy 27	Surrey, BC, Canada
+1028A	Bot 28	Academy 28	Seattle, WA, USA
+1029B	Bot 29	Academy 29	Seattle, WA, USA
+1030C	Bot 30	School 30, Robotics	Surrey, BC, Canada
+1031D	Bot 31	Academy 31	Seattle, WA, USA
+1032A	Bot 32	Academy 32	Seattle, WA, USA
+1033B	Bot 33	Academy 33	Surrey, BC, Canada
+1034C	Bot 34	Academy 34	Seattle, WA, USA
+1035D	Bot 35	School 35, Robotics	Seattle, WA, USA
+1036A	Bot 36	Academy 36	Surrey, BC, Canada
+1037B	Bot 37	Academy 37	Seattle, WA, USA
+1038C	Bot 38	Academy 38	Seattle, WA, USA
+1039D	Bot 39	Academy 39	Surrey, BC, Canada
+1040A	Bot 40	School 40, Robotics	Seattle, WA, USA
+1041B	Bot 41	Academy 41	Seattle, WA, USA
+1042C	Bot 42	Academy 42	Surrey, BC, Canada
+1043D	Bot 43	Academy 43	Seattle, WA, USA
+1044A	Bot 44	Academy 44	Seattle, WA, USA
+1045B	Bot 45	School 45, Robotics	Surrey, BC, Canada
+1046C	Bot 46	Academy 46	Seattle, WA, USA
+1047D	Bot 47	Academy 47	Seattle, WA, USA
+1048A	Bot 48	Academy 48	Surrey, BC, Canada
+1049B	Bot 49	Academy 49	Seattle, WA, USA
+1050C	Bot 50	School 50, Robotics	Seattle, WA, USA
+1051D	Bot 51	Academy 51	Surrey, BC, Canada
+1052A	Bot 52	Academy 52	Seattle, WA, USA
+1053B	Bot 53	Academy 53	Seattle, WA, USA
+1054C	Bot 54	Academy 54	Surrey, BC, Canada
+1055D	Bot 55	School 55, Robotics	Seattle, WA, USA
+1056A	Bot 56	Academy 56	Seattle, WA, USA
+1057B	Bot 57	Academy 57	Surrey, BC, Canada
+1058C	Bot 58	Academy 58	Seattle, WA, USA
+1059D	Bot 59	Academy 59	Seattle, WA, USA
+1060A	Bot 60	School 60, Robotics	Surrey, BC, Canada
+1061B	Bot 61	Academy 61	Seattle, WA, USA
+1062C	Bot 62	Academy 62	Seattle, WA, USA
+1063D	Bot 63	Academy 63	Surrey, BC, Canada
+1064A	Bot 64	Academy 64	Seattle, WA, USA
+1065B	Bot 65	School 65, Robotics	Seattle, WA, USA
+1066C	Bot 66	Academy 66	Surrey, BC, Canada
+1067D	Bot 67	Academy 67	Seattle, WA, USA
+1068A	Bot 68	Academy 68	Seattle, WA, USA
+1069B	Bot 69	Academy 69	Surrey, BC, Canada
+1070C	Bot 70	School 70, Robotics	Seattle, WA, USA
+1071D	Bot 71	Academy 71	Seattle, WA, USA
+1072A	Bot 72	Academy 72	Surrey, BC, Canada
+1073B	Bot 73	Academy 73	Seattle, WA, USA
+1074C	Bot 74	Academy 74	Seattle, WA, USA
+1075D	Bot 75	School 75, Robotics	Surrey, BC, Canada
+1076A	Bot 76	Academy 76	Seattle, WA, USA
+1077B	Bot 77	Academy 77	Seattle, WA, USA
+1078C	Bot 78	Academy 78	Surrey, BC, Canada
+1079D	Bot 79	Academy 79	Seattle, WA, USA
+1080A	Bot 80	School 80, Robotics	Seattle, WA, USA
+1081B	Bot 81	Academy 81	Surrey, BC, Canada
+1082C	Bot 82	Academy 82	Seattle, WA, USA
+1083D	Bot 83	Academy 83	Seattle, WA, USA
+1084A	Bot 84	Academy 84	Surrey, BC, Canada
+1085B	Bot 85	School 85, Robotics	Seattle, WA, USA
+1086C	Bot 86	Academy 86	Seattle, WA, USA
+1087D	Bot 87	Academy 87	Surrey, BC, Canada
+1088A	Bot 88	Academy 88	Seattle, WA, USA
+1089B	Bot 89	Academy 89	Seattle, WA, USA
+1090C	Bot 90	School 90, Robotics	Surrey, BC, Canada
+1091D	Bot 91	Academy 91	Seattle, WA, USA
+1092A	Bot 92	Academy 92	Seattle, WA, USA
+1093B	Bot 93	Academy 93	Surrey, BC, Canada
+1094C	Bot 94	Academy 94	Seattle, WA, USA

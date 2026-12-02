@@ -1,6 +1,7 @@
 import SwiftUI
 import MatchCore
 import UserNotifications
+import Security
 
 /// Defaults for the Download sheet. The sheet shows only the per-download choices;
 /// these set-once values live in Settings → Downloads.
@@ -46,17 +47,107 @@ enum DownloadNotifications {
     }
 }
 
+enum SettingsTab: String {
+    case general, downloads, events, scouting, advanced
+}
+
+enum VEXEventsCredential {
+    private static let query: [String: String] = [
+        kSecClass as String: kSecClassGenericPassword as String,
+        kSecAttrService as String: "org.matchdownloader.app.vex-events",
+        kSecAttrAccount as String: "api-key"
+    ]
+
+    static func read() throws -> String? {
+        var request: [String: Any] = query
+        request[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        try check(status)
+        return (result as? Data).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    static func save(_ key: String) throws {
+        if key.isEmpty {
+            let status = SecItemDelete(query as CFDictionary)
+            if status != errSecItemNotFound { try check(status) }
+            return
+        }
+        let item = [kSecValueData as String: Data(key.utf8)]
+        let status = SecItemUpdate(query as CFDictionary, item as CFDictionary)
+        if status == errSecItemNotFound {
+            var request: [String: Any] = query
+            request[kSecValueData as String] = item[kSecValueData as String]
+            try check(SecItemAdd(request as CFDictionary, nil))
+        } else {
+            try check(status)
+        }
+    }
+
+    private static func check(_ status: OSStatus) throws {
+        guard status == errSecSuccess else {
+            let message = SecCopyErrorMessageString(status, nil) as String? ?? "Keychain error \(status)."
+            throw APIError.badResponse(message)
+        }
+    }
+}
+
 struct AppSettings: View {
     @Bindable var library: LibraryStore
+    @AppStorage("settings.selectedTab") private var selectedTab = SettingsTab.general
     var body: some View {
-        TabView {
-            Tab("General", systemImage: "gearshape") { GeneralSettings(library: library) }
-            Tab("Downloads", systemImage: "arrow.down.circle") { DownloadSettings() }
-            Tab("Events", systemImage: "calendar") { EventSettings(library: library) }
-            Tab("Advanced", systemImage: "wrench.and.screwdriver") { AdvancedSettings(library: library) }
+        TabView(selection: $selectedTab) {
+            Tab("General", systemImage: "gearshape", value: .general) { GeneralSettings(library: library) }
+            Tab("Downloads", systemImage: "arrow.down.circle", value: .downloads) { DownloadSettings() }
+            Tab("Events", systemImage: "calendar", value: .events) { EventSettings(library: library) }
+            Tab("Scouting", systemImage: "binoculars", value: .scouting) { ScoutingSettings() }
+            Tab("Advanced", systemImage: "wrench.and.screwdriver", value: .advanced) { AdvancedSettings(library: library) }
         }
         .scenePadding()
         .frame(width: 520)
+    }
+}
+
+private struct ScoutingSettings: View {
+    @AppStorage(MyTeamPreference.numberKey) private var savedNumber = ""
+    @AppStorage(MyTeamPreference.programKey) private var savedProgram = VEXProgram.v5rc.rawValue
+    @State private var number = ""
+    @State private var program = VEXProgram.v5rc.rawValue
+
+    private var canonical: String? { MyTeamPreference.validNumber(number, program: program) }
+
+    var body: some View {
+        Form {
+            Section {
+                MyTeamFields(number: $number, program: $program)
+                HStack {
+                    if !savedNumber.isEmpty {
+                        Button("Clear My Team") {
+                            savedNumber = ""
+                            number = ""
+                        }
+                    }
+                    Spacer()
+                    Button("Save My Team") {
+                        guard let canonical else { return }
+                        savedProgram = program
+                        savedNumber = canonical
+                        number = canonical
+                    }
+                    .disabled(canonical == nil || (canonical == savedNumber && program == savedProgram))
+                }
+            } header: {
+                Text("My Team")
+            } footer: {
+                Text("Use this team to find events and fill in My Team for new scouting plans.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { number = savedNumber; program = savedProgram }
+        .onChange(of: savedNumber) { _, value in number = value }
+        .onChange(of: savedProgram) { _, value in program = value }
     }
 }
 
@@ -156,6 +247,10 @@ private struct EventSettings: View {
     @AppStorage(CatalogueRefresh.key) private var updated = 0.0
     @State private var busy = false
     @State private var error: String?
+    @State private var draftKey = ""
+    @State private var hasSavedKey = false
+    @State private var savingKey = false
+    @State private var keyError: String?
     var body: some View {
         Form {
             Section {
@@ -172,8 +267,56 @@ private struct EventSettings: View {
             } footer: {
                 Text("The list of events in the sidebar. It updates by itself once a day.").font(.callout).foregroundStyle(.secondary)
             }
+            Section {
+                SecureField(hasSavedKey ? "Replacement API key" : "VEX Events API key", text: $draftKey)
+                HStack {
+                    if hasSavedKey {
+                        Button("Remove Key") { updateKey("") }.disabled(savingKey)
+                    }
+                    Spacer()
+                    Button("Save Key") { updateKey(draftKey.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                        .disabled(savingKey || draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if savingKey { ProgressView().controlSize(.small) }
+                }
+                if hasSavedKey { Text("A key is saved in your Mac’s Keychain.").foregroundStyle(.secondary) }
+                if let keyError { Text(keyError).foregroundStyle(.red) }
+            } header: {
+                Text("VEX Events API")
+            } footer: {
+                Text("A key sends new event lookups directly to VEX Events. Without a key, lookups use the shared OpenScout connection.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
+        .onAppear {
+            do { hasSavedKey = try VEXEventsCredential.read() != nil }
+            catch { keyError = error.localizedDescription }
+        }
+    }
+    private func updateKey(_ key: String) {
+        guard key.utf8.count <= 4096, key.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            keyError = "Paste the API key without spaces."
+            return
+        }
+        savingKey = true
+        keyError = nil
+        Task {
+            defer { savingKey = false }
+            do {
+                try VEXEventsCredential.save(key)
+                hasSavedKey = !key.isEmpty
+                draftKey = ""
+            } catch {
+                keyError = error.localizedDescription
+                return
+            }
+            guard let client = library.client else {
+                keyError = "The change will take effect when Match Downloader reconnects."
+                return
+            }
+            do { try await client.setVEXEventsAPIKey(key) }
+            catch { keyError = "Reopen Match Downloader to apply the change. \(error.localizedDescription)" }
+        }
     }
     private func update() {
         guard let client = library.client else { return }

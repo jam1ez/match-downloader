@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lightweight On-Device Timer OCR for Match Boundary Detection in Competition Livestreams</title>
+<style>
+@page { size: letter; margin: 1in 1.1in 1in 1.1in; @bottom-center { content: counter(page); font-family: "Times New Roman", Times, serif; font-size: 10pt; } }
+* { box-sizing: border-box; }
+body { margin:0; color:#000; background:#fff; font-family:"Times New Roman", Times, serif; font-size:11pt; line-height:1.35; text-rendering:geometricPrecision; }
+.title { font-size:17pt; font-weight:bold; text-align:center; line-height:1.25; margin:0 0 14pt; }
+.author { text-align:center; font-size:12pt; margin-bottom:22pt; }
+.affil { display:none; }
+.cols { text-align:justify; hyphens:auto; -webkit-hyphens:auto; }
+p { margin:0 0 7pt; text-indent:0; }
+.abshead { text-align:center; font-weight:bold; font-size:11pt; margin:0 0 4pt; }
+.abstract { margin:0 0.5in 8pt; font-size:10pt; line-height:1.35; }
+.kw { margin:0 0.5in 18pt; font-size:10pt; }
+h2 { font-size:13pt; font-weight:bold; margin:16pt 0 6pt; break-after:avoid; }
+h3 { font-size:11pt; font-weight:bold; margin:11pt 0 4pt; break-after:avoid; }
+ol, ul { margin:0 0 7pt; padding-left:1.8em; }
+li { margin:0 0 3pt; text-align:justify; }
+.eq { display:flex; justify-content:center; align-items:baseline; margin:6pt 0 8pt; position:relative; font-style:italic; }
+.eq .num { position:absolute; right:0; font-style:normal; }
+sub { font-size:8pt; line-height:0; }
+.wide, .float { margin:12pt 0 14pt; break-inside:avoid; }
+.tcap { font-size:10pt; margin-bottom:5pt; text-align:center; }
+.tcap .tn { font-weight:bold; }
+table { border-collapse:collapse; width:100%; font-size:9.5pt; line-height:1.25; border-top:1.2px solid #000; border-bottom:1.2px solid #000; }
+th, td { padding:3pt 5pt; text-align:center; vertical-align:top; }
+thead th { border-bottom:0.7px solid #000; font-weight:bold; }
+td.l, th.l { text-align:left; }
+.fcap { font-size:10pt; text-align:center; margin-top:6pt; }
+.fcap b { font-weight:bold; }
+.refs { font-size:10pt; line-height:1.3; }
+.refs ol { list-style:none; padding-left:0; counter-reset:r; margin:0; }
+.refs li { counter-increment:r; position:relative; padding-left:2.2em; margin-bottom:4pt; text-align:left; }
+.refs li::before { content:"[" counter(r) "]"; position:absolute; left:0; }
+svg text { font-family:"Times New Roman", Times, serif; }
+</style>
+</head>
+<body>
+
+<div class="title">Lightweight On-Device Timer OCR for Match Boundary Detection in Competition Livestreams</div>
+<div class="author">Jamie</div>
+<div class="affil">&nbsp;</div>
+
+<div class="cols">
+
+<div class="abshead">Abstract</div>
+<p class="abstract">Amateur competitions are often streamed as one recording per field or day, so clipping a single match means finding where it starts and ends. Schedule times are off by tens of seconds and the stoppages between match phases vary, so fixed-length clips either cut play or pad it. Prior work aligns video using the on-screen clock in professional sport, where the overlay is stable and the clock runs without stopping. This paper extends clock alignment to amateur streams with multi-phase countdowns. The method fits OCR readings to a linear countdown model and pairs phases across stoppages of unknown length. It needs no training data or overlay template, and it runs entirely on the user&#8217;s laptop. Results that cannot be verified against the schedule are flagged for a person to check, so the system does not return a clip that is wrong but looks correct. In informal testing on at least 10 to 20 matches from each of YouTube, BoxCast, Vimeo and the VEX Worlds streaming platform, every result fell within an acceptable error. In a logged pilot on three VEX robotics recordings the method recovered both phases of every match. The detected start differed from the schedule by up to 22 s, and the pause between phases ranged from 16 to 37 s; the default fixed 180 s clip missed the whole autonomous period of one match. A protocol is also given for a 100-match evaluation that would measure accuracy and acceptance rate directly.</p>
+
+<p class="kw"><b>Keywords:</b> optical character recognition, video temporal segmentation, sports video analysis, livestreams, selective prediction</p>
+
+<h2>1&nbsp;&nbsp;Introduction</h2>
+
+<p>Robotics tournaments, school sports and amateur esports produce hours of livestream that nobody edits. A VEX event, for example, is often streamed as one recording per field or per day. Players and coaches use single-match clips to review strategy and to scout opponents, and indexed matches are also the starting point for any later analysis of the footage, such as tracking robots or estimating scores.</p>
+
+<p>The obvious way to cut a clip is to take a fixed length of video at the scheduled time. This fails for two reasons. Schedules drift by tens of seconds over a day as events run early or late. Multi-phase matches also contain stoppages whose length changes from match to match, so the span of a match is not known in advance. The match clock on the overlay records when play actually happens, which makes it the most reliable signal available. Existing clock-alignment methods [1], [2] were built for professional broadcasts, however, where the clock runs continuously within a period and the overlay is the same for every game. Amateur streams break both assumptions: their overlays differ from event to event, and their clocks stop between phases.</p>
+
+<p>My first approach followed the schedule. I synced each recording to the official schedule and leaderboard times, then corrected it with a deviation calculated for each event: the offset between when a match was scheduled and when it appeared on the stream. I tested this on VEX events streamed on YouTube, BoxCast, Vimeo and competitions&#8217; own streaming sites. The deviation narrowed the search, but each clip still had to assume a fixed length, and the stoppages between phases kept changing that length from match to match. Reading the clock on the overlay solves both problems, because the clock shows when each phase is actually running. The schedule-and-deviation step survives in the final system as the anchor that places the search window (Section 3.1).</p>
+
+<p>This paper addresses two research questions:</p>
+<ul>
+<li><i>RQ1:</i> Can lightweight OCR of a countdown place match boundaries in amateur multi-phase streams, without training data or a per-event overlay template?</li>
+<li><i>RQ2:</i> Can the same pipeline tell when its own answer is unreliable?</li>
+</ul>
+
+<p class="noindent">The contributions of this paper are:</p>
+<ol>
+<li>A multi-phase clock model. Countdown readings are fit to the line <i>t</i> + <i>v</i> = <i>T</i><sub>end</sub>, and the resulting runs are paired across stoppages of any length. This extends single-line clock alignment [2] to clocks that stop between phases.</li>
+<li>Template-free clock detection. Clock-shaped text is grouped by screen position, so a new overlay needs no setup or labelled examples.</li>
+<li>A verified-or-review output. A result is accepted only when every phase, the start and the scheduled match label are confirmed. Otherwise a person checks the proposed boundaries, a rule-based reject option [5].</li>
+<li>An implementation in a desktop app for VEX robotics events, a pilot study, and a protocol for a full evaluation.</li>
+</ol>
+
+<p>Section 2 compares this work with prior clock-alignment, highlight-detection and abstention methods. Section 3 formulates the problem and describes the method, and Section 4 its implementation. Section 5 reports the pilot study and the protocol for a full evaluation. Section 6 discusses failure modes, generality and threats to validity, and Section 7 concludes.</p>
+
+<h2>2&nbsp;&nbsp;Related work</h2>
+
+<h3>2.1&nbsp;&nbsp;Clock-based video alignment</h3>
+
+<p>Sports video often has to be aligned with data recorded elsewhere, such as play-by-play logs or annotations. The broadcast clock is a natural reference for this because it is shown on screen and runs at a known rate. Bettadapura <i>et al.</i> [1] read the score, period and game clock from basketball overlays with Tesseract [4] and match each reading to play-by-play entries to locate every basket. SoccerNet [2] reads the clock across many frames, also with Tesseract, and estimates the relation between game time and video time with RANSAC [6], fixing the slope at 1 because a soccer clock does not stop during a half. It reports 90% of half starts found within 2 s over 500 games. Table 1 compares both systems with this work.</p>
+
+
+
+
+
+<p>Both systems assume a professional broadcast: one overlay design per league, a clock that runs through each period, and a single game per video. The setting studied here differs on each point. Overlays change between events, the clock stops between phases, and a recording holds dozens of matches, so the system must also confirm which match it has found.</p>
+
+<div class="wide">
+<div class="tcap"><span class="tn">Table 1:</span> Comparison with prior clock-based alignment</div>
+<table>
+<thead><tr><th class="l"></th><th>Bettadapura <i>et al.</i> [1]</th><th>SoccerNet [2]</th><th>This work</th></tr></thead>
+<tbody>
+<tr><td class="l">Domain</td><td>Pro basketball broadcasts</td><td>Pro soccer broadcasts</td><td>Amateur robotics streams</td></tr>
+<tr><td class="l">Goal</td><td>Locate each basket in the video</td><td>Find the start of each half</td><td>Find each match&#8217;s start and end</td></tr>
+<tr><td class="l">Clock model</td><td>Per-frame readings matched to play-by-play</td><td>Count-up line, slope 1, RANSAC [6]</td><td>Countdown line, slope &#8722;1, fit per run</td></tr>
+<tr><td class="l">Clock stops between phases</td><td>Not described</td><td>Not handled (one half at a time)</td><td>Phases paired, stoppage measured</td></tr>
+<tr><td class="l">Locating the clock</td><td>Not described</td><td>Pixel change across frames</td><td>Clock-shaped text grouped by position</td></tr>
+<tr><td class="l">Identity check</td><td>Score and clock vs. play-by-play</td><td>Not described</td><td>Overlay label vs. scheduled match</td></tr>
+<tr><td class="l">Flags unreliable results</td><td>Not described</td><td>Not described</td><td>Yes: review state with proposed times</td></tr>
+<tr><td class="l">Reported accuracy</td><td>Not reported</td><td>90% of half starts within 2 s</td><td>Logged pilot (3 matches); informal testing on 40+ matches</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>2.2&nbsp;&nbsp;Event and highlight detection in game streams</h3>
+
+<p>A separate line of work detects moments of interest inside game video. Song [3] learns the visual effects that games use to mark highlights in live esports streams, and Ringer and Nicolaou [7] detect highlights without supervision from game footage together with the streamer&#8217;s face and voice. These methods work at the level of moments within a match and assume the match has already been isolated. Match boundary detection is the step before them, and its output could serve as their input.</p>
+
+<h3>2.3&nbsp;&nbsp;Prediction with a reject option</h3>
+
+<p>Selective classification [5] lets a learned model abstain, so that the predictions it does make meet a target error rate. The trade-off is between coverage, the share of inputs answered, and risk, the error on those inputs. The pipeline in this paper has no learned confidence score, so it applies the same principle with explicit verification rules (Section 3.5). An abstention in this system is a review request that still carries the proposed boundaries.</p>
+
+<h2>3&nbsp;&nbsp;Method</h2>
+
+<h3>3.1&nbsp;&nbsp;Problem formulation</h3>
+
+<p>The input is a recording, a scheduled match time <i>a</i> (the anchor), a match label, and a match format giving the number of phases <i>K</i> and their nominal clock lengths <i>L</i><sub>1</sub>, &#8230;, <i>L</i><sub><i>K</i></sub>. The output is either a pair (<i>s</i>, <i>e</i>), the video times at which the match starts and ends, or a review flag together with proposed values for (<i>s</i>, <i>e</i>). Each phase <i>k</i> occupies an interval [<i>s</i><sub><i>k</i></sub>, <i>e</i><sub><i>k</i></sub>] during which the clock counts down from <i>L</i><sub><i>k</i></sub> to zero, so that <i>s</i> = <i>s</i><sub>1</sub> and <i>e</i> = <i>e</i><sub><i>K</i></sub>. Between phases the clock is stopped for a gap <i>g</i><sub><i>k</i></sub> = <i>s</i><sub><i>k</i>+1</sub> &#8722; <i>e</i><sub><i>k</i></sub> whose length is unknown in advance.</p>
+
+<p>In the VEX case study <i>K</i> = 2. A match has a 15 s autonomous countdown, a pause while referees score it, and a 105 s driver countdown. The overlay usually also shows a label such as &#8220;QUAL 67&#8221;. Figure 1 summarises the pipeline.</p>
+
+<div class="wide">
+<svg viewBox="0 0 760 250" width="100%" role="img" aria-label="Boundary detection pipeline" font-size="13">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#000"/></marker></defs>
+<g fill="none" stroke="#000" stroke-width="1">
+<rect x="20" y="20" width="150" height="50"/><rect x="200" y="20" width="150" height="50"/><rect x="380" y="20" width="150" height="50"/><rect x="560" y="20" width="150" height="50"/>
+<rect x="20" y="120" width="150" height="50"/><rect x="200" y="120" width="150" height="50"/>
+<polygon points="400,145 465,112 530,145 465,178"/>
+<rect x="560" y="120" width="150" height="50" stroke-width="2"/>
+<rect x="390" y="200" width="150" height="44"/>
+<path d="M170 45H200" marker-end="url(#ar)"/><path d="M350 45H380" marker-end="url(#ar)"/><path d="M530 45H560" marker-end="url(#ar)"/>
+<path d="M635 70V95H95V120" marker-end="url(#ar)"/>
+<path d="M170 145H200" marker-end="url(#ar)"/><path d="M350 145H400" marker-end="url(#ar)"/>
+<path d="M530 145H560" marker-end="url(#ar)"/><path d="M465 178V200" marker-end="url(#ar)"/>
+</g>
+<g text-anchor="middle" fill="#000">
+<text x="95" y="41">Search window</text><text x="95" y="58" font-size="11.5" font-style="italic">anchor &#8722;90 s, 480 s</text>
+<text x="275" y="41">Sample frames</text><text x="275" y="58" font-size="11.5" font-style="italic">every 2 s, 1280&#215;720</text>
+<text x="455" y="41">OCR and clock parse</text><text x="455" y="58" font-size="11.5" font-style="italic">m:ss, conf &#8805; 0.35</text>
+<text x="635" y="41">Spatial tracks</text><text x="635" y="58" font-size="11.5" font-style="italic">group by position</text>
+<text x="95" y="141">Countdown runs</text><text x="95" y="158" font-size="11.5" font-style="italic">fit t + v = T_end</text>
+<text x="275" y="141">Pair phases</text><text x="275" y="158" font-size="11.5" font-style="italic">pause measured</text>
+<text x="465" y="149">Verified?</text>
+<text x="635" y="141">Accept</text><text x="635" y="158" font-size="11.5" font-style="italic">high confidence</text>
+<text x="465" y="219">Review</text><text x="465" y="235" font-size="11.5" font-style="italic">boundaries proposed</text>
+<text x="545" y="138" font-size="11.5">yes</text><text x="476" y="194" font-size="11.5" text-anchor="start">no</text>
+</g>
+</svg>
+<div class="fcap"><b>Figure 1:</b> Boundary detection pipeline. A result is accepted only when one matching label, a visible start and at least four samples in each phase are confirmed; any other result goes to review with its proposed boundaries.</div>
+</div>
+
+
+
+
+
+<h3>3.2&nbsp;&nbsp;Reading the clock</h3>
+
+<p>The search window starts 90 s before the anchor and lasts 480 s by default. FFmpeg samples one frame every 2 s at 1280&#215;720, and OCR returns text boxes. A token is a clock reading if it parses as m:ss, is 180 s or less, and has OCR confidence of at least 0.35. Readings are grouped into tracks by screen position, within 5% of frame width and 5.5% of frame height. Grouping keeps the match clock apart from other numbers on screen, and it is why no overlay template is needed.</p>
+
+<h3>3.3&nbsp;&nbsp;Fitting countdown runs</h3>
+
+<p>A running countdown satisfies</p>
+<div class="eq"><span><i>t</i><sub><i>i</i></sub> + <i>v</i><sub><i>i</i></sub> = <i>T</i><sub style="font-style:normal">end</sub></span><span class="num">(1)</span></div>
+<p class="noindent">where <i>t</i><sub><i>i</i></sub> is the video time of sample <i>i</i>, <i>v</i><sub><i>i</i></sub> the clock value read, and <i>T</i><sub>end</sub> the moment the clock reaches zero. This is the countdown form of the unit-slope line used by SoccerNet [2]. Each run fits its own line, so a clock that stops simply ends one run and starts another. Consecutive readings at most 12 s apart chain into a run when the clock fell by the elapsed time (within 2.5 s) and the predicted <i>T</i><sub>end</sub> stays within 2.5 s of the run&#8217;s median. A run needs at least 4 samples over at least 4 s, with a median residual of 1.5 s or less. The run&#8217;s end is estimated as the median of <i>t</i><sub><i>i</i></sub> + <i>v</i><sub><i>i</i></sub> over its samples, and its start as that end minus the largest clock value observed. Using the median means an occasional misread digit does not shift the estimate, which gives some of the robustness that RANSAC [6] provides in SoccerNet without random sampling.</p>
+
+<h3>3.4&nbsp;&nbsp;Pairing phases</h3>
+
+<p>For a VEX match, the first run peaks between 5 and 60 s and the second peaks at 35 s or more. The second run starts up to 1200 s after the first, and both must reach 4 s or less. The pause is whatever time lies between the two runs, so its length is measured from the video. Some overlays show 0:00 until a period begins. When the full starting value is never read, the last zero and the first running reading bracket the start.</p>
+
+<h3>3.5&nbsp;&nbsp;Verification</h3>
+
+<p>A candidate must start within 150 s of the anchor. It is accepted as high confidence only if three conditions hold. At least 2 frames show the scheduled match label and none shows another. The start is visible. Every phase has at least 4 samples. A second high-confidence candidate more than 10 s away also forces review. Anything else goes to review with its proposed boundaries, which the user confirms in the app.</p>
+
+<h3>3.6&nbsp;&nbsp;Cost</h3>
+
+<p>OCR dominates the running time. A 480 s window at 0.5 fps gives 240 frames per match, and every later step works on the short list of clock readings those frames produce. The thresholds in Sections 3.2 to 3.5 were tuned through testing and experimentation on VEX streams from YouTube, BoxCast, Vimeo and competition-run sites during development, and their sensitivity has not yet been measured systematically; the ablations in Section 5.3 address this.</p>
+
+<h2>4&nbsp;&nbsp;Implementation</h2>
+
+<p>I built the method into Match Downloader, a desktop app I wrote for saving VEX match videos, where it runs as one step of the download job. OCR runs on the laptop: Apple Vision on macOS, with Tesseract [4] as the fallback on other systems. I chose on-device processing so that the analysis runs offline once the footage is downloaded, and Apple Vision because it is fast and hardware-accelerated on Apple devices, which the app is built for. For every clip the app keeps the raw clock readings and the final decision, so any result can be inspected and re-run offline. I wrote nine unit tests on synthetic frame sequences to pin down the cases the rules must handle. They cover pauses from 8 to 420 s, an autonomous clock resting at zero, a clock hidden part-way through, a wrong match label, a missing start, single-phase matches, and every round-label format. All nine pass.</p>
+
+<p>Running OCR on the device has two consequences beyond cost. Event footage never leaves the user&#8217;s machine, which matters when recordings show minors, as school competitions often do. And the method depends on no paid service or network model, so a team with a laptop and the public recording can reproduce every result.</p>
+
+<h2>5&nbsp;&nbsp;Evaluation</h2>
+
+<h3>5.1&nbsp;&nbsp;Setup</h3>
+
+<p>The pilot covers every two-phase VEX match in the app&#8217;s library for which timer detection had run, three in total, all streamed on YouTube. Each was processed with the default settings from Section 3. The anchor sits 90 s into each analysis window, so the start offset is the detected start minus 90 s. Because the pilot has no hand-marked ground truth, this section reports what the clock model detected and compares it with fixed-length baselines; accuracy against human labels is left to the full study. Table 2 lists the detections.</p>
+
+<div class="wide">
+<div class="tcap"><span class="tn">Table 2:</span> Pilot detections on three VEX matches</div>
+<table>
+<thead><tr><th>Rec.</th><th>Start vs. anchor (s)</th><th>Autonomous run</th><th>Pause (s)</th><th>Driver run</th><th>Match span (s)</th><th>Label frames</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td>A</td><td>+12</td><td>15 s peak, 9 samples</td><td>37</td><td>105 s peak, 49 samples</td><td>157</td><td>0</td><td>Review: no label</td></tr>
+<tr><td>B</td><td>&#8722;22</td><td>14 s peak, 8 samples</td><td>16</td><td>104 s peak, 53 samples</td><td>134</td><td>70</td><td>Review: start not seen</td></tr>
+<tr><td>C</td><td>+8</td><td>15 s peak, 9 samples</td><td>21</td><td>105 s peak, 49 samples</td><td>141</td><td>0</td><td>Review: no label</td></tr>
+</tbody>
+</table>
+</div>
+
+
+
+<h3>5.2&nbsp;&nbsp;Results</h3>
+
+<p><i>RQ1, boundary placement.</i> The countdown fit had zero median residual in all three matches, and both phases were recovered each time. Table 3 compares the detected spans with two fixed clips that start 5 s before the anchor: the app&#8217;s 180 s default, and 135 s (15 + 105 s of play plus a 15 s pause).</p>
+
+<div class="float">
+<div class="tcap"><span class="tn">Table 3:</span> Fixed-length baselines against detected spans</div>
+<table>
+<thead><tr><th>Rec.</th><th>180 s: play missed (s)</th><th>180 s: extra footage (s)</th><th>135 s: play missed (s)</th></tr></thead>
+<tbody>
+<tr><td>A</td><td>0</td><td>23</td><td>39</td></tr>
+<tr><td>B</td><td>17</td><td>63</td><td>17</td></tr>
+<tr><td>C</td><td>0</td><td>39</td><td>19</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>No fixed length fits all three. The pause varied by 21 s and the anchor error by 34 s, so a longer clip only trades lost play for padding. Even the 180 s default missed all of match B&#8217;s autonomous period, and the 135 s clip cut the end of A (whose pause was 37 s) and of C.</p>
+
+<p><i>RQ2, recognising unreliable results.</i> None of the three matches reached high confidence. In A and C the overlay label was never read. In B the label was confirmed in 70 frames, but the clock was first read at 0:14, so the true start was not observed. Each match went to review with its boundaries proposed, which is the intended behaviour when verification fails. The pilot therefore shows that verification behaves as designed, but with three matches it cannot estimate how often results are accepted, or how precise accepted results are.</p>
+
+<h3>5.3&nbsp;&nbsp;Full evaluation protocol</h3>
+
+<p>A conclusive study would answer both research questions quantitatively. It needs:</p>
+<ol>
+<li>At least 100 matches from 5 or more events, covering several overlay styles and resolutions.</li>
+<li>Ground truth: a person marks the start of autonomous and the end of the driver period, to within one frame.</li>
+<li>Metrics: start and end error (mean and 95th percentile), the share of match time captured, the high-confidence rate, and the precision of accepted results.</li>
+<li>Ablations: 1 s versus 2 s sampling, Vision versus Tesseract, with versus without the identity check, and a sweep of the run-fitting tolerances.</li>
+</ol>
+
+<h3>5.4&nbsp;&nbsp;Development testing</h3>
+
+<p>Before the pilot, I tested the method repeatedly while building it, on at least 10 to 20 matches from each of four kinds of stream: YouTube, BoxCast, Vimeo, and the proprietary streaming platform used for VEX Worlds. In every case the boundaries the system produced fell within what I judged an acceptable error for clipping a match. These runs were not logged, so per-match errors and acceptance rates cannot be reported, and the acceptance threshold was a judgement made while watching each clip, not a fixed number. They show that the method works across all four stream sources in practice; the protocol in Section 5.3 would turn this into measured accuracy.</p>
+
+<h2>6&nbsp;&nbsp;Discussion</h2>
+
+<h3>6.1&nbsp;&nbsp;Failure analysis</h3>
+
+<p>In the pilot the clock model fit every readable clock; confirmation was the weak point. Unread labels caused two of the three reviews. Generic OCR struggles with small or stylised overlay text, and some overlays show the match label only between matches, when the clock is not running. The third review came from sampling: at 0.5 fps the frame showing 0:15 can fall between samples, as it did in B. Sampling more densely around the predicted start would address this at little cost, since the location of the start is already known to within a few seconds.</p>
+
+<p>The review state is a deliberate design choice. A clip that is wrong but looks correct is harder to notice than a flagged one, so the system gives up automation in exchange for precision. A review still saves manual work, because the user confirms proposed times instead of searching the stream. In my own use of the app across YouTube, BoxCast, Vimeo and competition-run streams, this workflow has reliably extracted, timed and previewed match clips. Fully automatic acceptance is a separate claim: none of the three pilot matches reached high confidence, so the pilot does not yet show how often the system can skip the review step. The full evaluation in Section 5.3 is designed to measure that rate.</p>
+
+<h3>6.2&nbsp;&nbsp;Generality</h3>
+
+<p>Nothing in the clock model is specific to VEX. Table 4 lists the settings that change for other timed formats.</p>
+
+<div class="float">
+<div class="tcap"><span class="tn">Table 4:</span> Settings that change for other formats</div>
+<table>
+<thead><tr><th class="l">Setting</th><th class="l">VEX V5RC (this study)</th><th class="l">Elsewhere</th></tr></thead>
+<tbody>
+<tr><td class="l">Phases</td><td class="l">2: 15 s, then 105 s</td><td class="l">Periods, halves or rounds of their own length</td></tr>
+<tr><td class="l">Clock direction</td><td class="l">Countdown (slope &#8722;1)</td><td class="l">Count-up, as in soccer (slope +1) [2]</td></tr>
+<tr><td class="l">Stoppages</td><td class="l">Pause measured, up to 1200 s</td><td class="l">Timeouts and intervals: same rule, wider bound</td></tr>
+<tr><td class="l">In-phase clock stops</td><td class="l">None</td><td class="l">Basketball, hockey: chain several runs</td></tr>
+<tr><td class="l">Identity check</td><td class="l">Match label on overlay</td><td class="l">Team names, score or round; optional</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>The extension that matters most is a clock that stops inside a phase. The run builder already ends a run when the clock stops, so recovering the full phase only requires chaining runs whose clock values continue from where the previous run ended.</p>
+
+<h3>6.3&nbsp;&nbsp;Threats to validity</h3>
+
+<p>Internal validity is limited by the lack of ground truth: spans in the pilot are checked against the clock model itself, not against a person marking frames, so a systematic OCR error would go unnoticed. Construct validity depends on the chosen metrics; the share of match time captured measures what users care about more directly than mean boundary error, and the protocol reports both. External validity is the weakest point. During development the method was tested on at least 10 to 20 matches from each of YouTube, BoxCast, Vimeo and the VEX Worlds platform (Section 5.4), but those runs were not logged, and the measured pilot covers only three YouTube matches. That shows the effect exists but cannot measure its size, or show that it holds across those platforms, other overlays or other sports.</p>
+
+<h3>6.4&nbsp;&nbsp;Ethical considerations</h3>
+
+<p>The method only processes recordings that are already public, and the app downloads only the seconds around each match. It does not bypass logins, DRM or paywalls. Because processing happens on the device, footage of participants, many of them school students, is not sent to a third-party service.</p>
+
+<h2>7&nbsp;&nbsp;Conclusion and future work</h2>
+
+<p>This paper presented a lightweight, on-device method for finding match boundaries in competition livestreams by reading the overlay countdown. Because it places boundaries from what the stream shows, it does not depend on schedule accuracy or a fixed match length. Unlike prior clock alignment [1], [2], it handles clocks that stop between phases and needs no overlay template, and it reports when it cannot verify a result. Informal testing on 40 or more matches across four streaming platforms produced boundaries within acceptable error, and a logged pilot on three VEX matches showed that the clock model recovers both phases with variable pauses, and that verification sends unconfirmed results to review as intended. The pilot cannot measure accuracy, so the next steps are to run the 100-match evaluation and release the labelled data and code; to test transfer to a second sport with a different clock, such as basketball (stops in play) or soccer (counts up); and to read labels from a learned per-event region while sampling densely near phase changes.</p>
+
+<h2>References</h2>
+
+<div class="refs">
+<ol>
+<li>V. Bettadapura, C. Pantofaru, and I. Essa, &#8220;Leveraging contextual cues for generating basketball highlights,&#8221; in <i>Proc. ACM Int. Conf. Multimedia</i>, 2016. arXiv:1606.08955.</li>
+<li>S. Giancola, M. Amine, T. Dghaily, and B. Ghanem, &#8220;SoccerNet: A scalable dataset for action spotting in soccer videos,&#8221; in <i>Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. Workshops (CVPRW)</i>, 2018. arXiv:1804.04527.</li>
+<li>Y. Song, &#8220;Real-time video highlights for Yahoo Esports,&#8221; arXiv:1611.08780, 2016.</li>
+<li>R. Smith, &#8220;An overview of the Tesseract OCR engine,&#8221; in <i>Proc. 9th Int. Conf. Document Anal. Recognit. (ICDAR)</i>, 2007, pp. 629&#8211;633, doi: 10.1109/ICDAR.2007.56.</li>
+<li>Y. Geifman and R. El-Yaniv, &#8220;Selective classification for deep neural networks,&#8221; in <i>Adv. Neural Inf. Process. Syst. (NeurIPS)</i>, vol. 30, 2017, pp. 4878&#8211;4887.</li>
+<li>M. A. Fischler and R. C. Bolles, &#8220;Random sample consensus: A paradigm for model fitting with applications to image analysis and automated cartography,&#8221; <i>Commun. ACM</i>, vol. 24, no. 6, pp. 381&#8211;395, Jun. 1981, doi: 10.1145/358669.358692.</li>
+<li>C. Ringer and M. A. Nicolaou, &#8220;Deep unsupervised multi-view detection of video game stream highlights,&#8221; in <i>Proc. Int. Conf. Found. Digit. Games (FDG)</i>, 2018. arXiv:1807.09715.</li>
+</ol>
+</div>
+
+</div>
+</body>
+</html>

@@ -75,12 +75,21 @@ struct DownloadsView: View {
             Button(confirmation ?? "", role: confirmation == "Retry" ? nil : .destructive) {
                 let action = confirmation ?? ""; let ids = actionIDs
                 store.perform { client in
+                    // One download that can't take the action (it finished meanwhile, say) doesn't stop the rest.
+                    var failures: [String] = []
                     for id in ids {
-                        switch action {
-                        case "Retry": try await client.retry(clipID: id)
-                        case "Stop": try await client.cancel(clipID: id)
-                        default: try await client.delete(clipID: id)
-                        }
+                        do {
+                            switch action {
+                            case "Retry": try await client.retry(clipID: id)
+                            case "Stop": try await client.cancel(clipID: id)
+                            default: try await client.delete(clipID: id)
+                            }
+                        } catch is CancellationError { throw CancellationError() }
+                        catch { failures.append(error.localizedDescription) }
+                    }
+                    if let first = failures.first {
+                        let note = ids.count == 1 ? first : "\(failures.count) of \(ids.count) downloads weren’t changed: \(first)"
+                        throw APIError.server(note, status: 400)
                     }
                 }; confirmation = nil
             }

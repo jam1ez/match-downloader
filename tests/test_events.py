@@ -1,10 +1,68 @@
 import json, sys, tempfile, unittest
 from pathlib import Path
+from urllib.error import HTTPError
+from email.message import Message
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from events import Events,label,normalize,match_format
+from events import EventRateLimit, Events, label, normalize, match_format, remote
 
 class EventTests(unittest.TestCase):
+    def test_schedule_only_load_defers_recording_feed_and_preserves_calibration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            events = Events(tmp)
+            sku = 'RE-V5RC-26-7001'
+            schedule = {'data': [{'id': 1, 'name': 'Fixture', 'divisions': [{'id': 1, 'name': 'Main'}]}]}
+            matches = {'data': [{'id': 1, 'name': 'Q1'}, {'id': 2, 'name': 'Q2'}]}
+            with patch.object(events, 're_get', side_effect=[schedule, matches]), patch(
+                'events.remote', side_effect=AssertionError('schedule should return before timing is looked up')
+            ):
+                loaded = events.load(sku, schedule_only=True)
+            self.assertEqual(len(loaded['matches']), 2)
+            self.assertTrue(loaded['recordingFeedPending'])
+            events.calibrate(sku, '1:1', 'https://vimeo.com/123', 45)
+            feed = [{'id': i, 'name': f'Q{i}', 'timestamp': 100 * i,
+                     'livestreamLink': 'https://vimeo.com/123'} for i in (1, 2)]
+            with patch.object(events, '_timing_feed', return_value=feed), patch('webcast.discover', return_value={'candidates': []}):
+                checked = events.discover_streams(sku)
+            self.assertFalse(checked['recordingFeedPending'])
+            self.assertEqual([row['timestamp'] for row in checked['matches']], [45, 200])
+
+    def test_saved_event_index_tracks_changes_without_reopening_match_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            events = Events(tmp)
+            sku = 'RE-V5RC-26-7001'
+            events.write(sku, {'sku': sku, 'name': 'First', 'matches': []})
+            self.assertEqual(events.saved()[0]['name'], 'First')
+            events.write(sku, {'sku': sku, 'name': 'Updated', 'matches': []})
+            with patch.object(events, 'read', side_effect=AssertionError('warm catalogue should reuse the index')):
+                self.assertEqual(events.saved()[0]['name'], 'Updated')
+            events.remove(sku)
+            self.assertEqual(events.saved(), [])
+    def test_rate_limit_honors_provider_cooldown_across_requests(self):
+        headers = Message()
+        headers['Retry-After'] = '120'
+        error = HTTPError('https://openscout.ing/api/re/events', 429, 'Limited', headers, None)
+        with tempfile.TemporaryDirectory() as tmp, patch('events.urlopen', side_effect=error) as upstream:
+            events = Events(tmp)
+            with self.assertRaises(EventRateLimit) as first:
+                events.re_get('events')
+            self.assertEqual(first.exception.retry_after, 120)
+            self.assertIn('VEX Events API key', str(first.exception))
+            with self.assertRaises(EventRateLimit) as second:
+                events.re_get('teams')
+            self.assertGreater(second.exception.retry_after, 110)
+            self.assertEqual(upstream.call_count, 1)
+
+    def test_vex_key_is_sent_as_a_bearer_without_proxy_headers(self):
+        url = 'https://events.vex.com/api/v2/events'
+        with patch('events.urlopen', side_effect=HTTPError(url, 401, 'Unauthorized', None, None)) as upstream:
+            with self.assertRaisesRegex(ValueError, 'rejected the API key'):
+                remote(url, 'fixture-token')
+        request = upstream.call_args.args[0]
+        self.assertEqual(request.get_header('Authorization'), 'Bearer fixture-token')
+        self.assertNotIn('Authorization', request.headers)
+        self.assertIsNone(request.get_header('Origin'))
+
     def test_labels(self):
         for raw,want in [('Qualifier #67','Q67'),('Qualification #067','Q67'),('q67','Q67'),('QF #1-1','QF1-1'),('SF #2-1','SF2-1'),('Final #1-2','F1-2'),('R16 #8-1','R168-1')]:
             self.assertEqual(label(raw),want)

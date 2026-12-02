@@ -59,6 +59,7 @@ struct EmbeddedPreview: NSViewRepresentable {
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
         bridge.webView = view
+        context.coordinator.url = item.pageURL
         view.load(URLRequest(url: item.pageURL))
         return view
     }
