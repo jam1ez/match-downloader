@@ -46,23 +46,28 @@ struct EventView: View {
     /// (library polls and keystrokes redraw the view far more often than any of those change).
     @State private var rows: [ScheduleRow] = []
     @State private var rowsBuilt: RowInputs?
+    @State private var searchIndex: [String: MatchQuery.SearchFields] = [:]
+    @State private var searchIndexVersion: Int?
     private struct RowInputs: Equatable {
-        var event: Int, clips: Int, division: String, round: String, day: String, hasVideo: Bool, search: String
+        var event: Int, indexed: Int?, clips: Int, division: String, round: String, day: String, hasVideo: Bool, search: String
         var sort: [KeyPathComparator<ScheduleRow>]
     }
     private var rowInputs: RowInputs {
-        RowInputs(event: events.eventVersion, clips: library.clipsVersion, division: division, round: round, day: day, hasVideo: hasVideo, search: search, sort: sort)
+        RowInputs(event: events.eventVersion, indexed: searchIndexVersion, clips: library.clipsVersion, division: division, round: round, day: day, hasVideo: hasVideo, search: search, sort: sort)
     }
     private func makeRows() -> [ScheduleRow] {
         guard let event else { return [] }
         let downloads = Dictionary(library.clips.filter { $0.eventRef == event.sku && $0.status != "cancelled" }.map { ($0.matchRef ?? "", $0) }, uniquingKeysWith: { a, _ in a })
+        let query = MatchQuery.Prepared(search)
+        let index = searchIndexVersion == events.eventVersion ? searchIndex : [:]
         return event.matches.enumerated().filter { _, m in
-            (division == "all" || m.divisionId == division) && (round == "all" || Labels.round(m.label) == round) && (day == "all" || Labels.day(m) == day) && (!hasVideo || m.available) && MatchQuery.matches(m, query: search)
+            (division == "all" || m.divisionId == division) && (round == "all" || Labels.round(m.label) == round) && (day == "all" || Labels.day(m) == day) && (!hasVideo || m.available) && (query.isEmpty || query.matches(index[m.key] ?? MatchQuery.SearchFields(m)))
         }.map { ScheduleRow(match: $0.element, ordinal: $0.offset, download: downloads[$0.element.key]) }.sorted(using: sort)
     }
     var body: some View {
         VStack(spacing: 0) {
             if filters { filterBar }
+            replayStatusBar
             scheduleTable
         }
         .overlay(alignment: .bottom) { statusLine.padding(.bottom, 12).allowsHitTesting(false) }
@@ -71,9 +76,26 @@ struct EventView: View {
         .navigationSubtitle(event.map { "\($0.sku), \(Format.dateRange($0.allDays))" } ?? "")
         .searchable(text: $search, placement: .toolbar, prompt: "Match or Team")
         .onSubmit(of: .search) { rows = makeRows(); rowsBuilt = rowInputs; selection = Set(rows.filter { $0.match.available }.map(\.id)) }
+        .task(id: events.eventVersion) {
+            guard let event else { return }
+            let version = events.eventVersion
+            let work = Task.detached(priority: .userInitiated) {
+                var index = [String: MatchQuery.SearchFields](minimumCapacity: event.matches.count)
+                for match in event.matches {
+                    guard !Task.isCancelled else { return [:] as [String: MatchQuery.SearchFields] }
+                    index[match.key] = MatchQuery.SearchFields(match)
+                }
+                return index
+            }
+            let index = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            guard !Task.isCancelled, events.eventVersion == version else { return }
+            searchIndex = index
+            searchIndexVersion = version
+        }
         .task(id: rowInputs) {
             let inputs = rowInputs
             guard inputs != rowsBuilt else { return }
+            if !MatchQuery.Prepared(search).isEmpty, inputs.indexed != inputs.event { return }
             // Typing in search waits for a short pause; every other change shows at once.
             if let built = rowsBuilt, built.search != inputs.search {
                 do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
@@ -160,6 +182,72 @@ struct EventView: View {
             .padding(.horizontal, 12).padding(.vertical, 8)
         }.scrollIndicators(.hidden).disabled(events.loading)
     }
+    @ViewBuilder private var replayStatusBar: some View {
+        if events.replayStatus != .idle {
+            HStack(spacing: 8) {
+                switch events.replayStatus {
+                case .idle:
+                    EmptyView()
+                case .checkingLinks:
+                    ProgressView().controlSize(.small)
+                    Text("Checking event page for recordings…")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                case .findingPositions:
+                    ProgressView().controlSize(.small)
+                    Text("Checking for timed recordings…")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                case .ready(let withVideo, let total):
+                    Circle()
+                        .fill(withVideo >= total ? Color.green : Color.blue)
+                        .frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
+                    Text("Replays: \(withVideo) of \(total) matches have video")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Recordings") {
+                        inspector = true
+                        inspectorTab = "recordings"
+                    }
+                    .controlSize(.small)
+                case .noneFound:
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
+                    Text("Replays: No timed recordings found")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                    if let event {
+                        Button("Add Recording…") {
+                            livestream = RecordingEdit(draft: StreamDraft(date: event.allDays.first ?? ""))
+                        }
+                        .controlSize(.small)
+                    }
+                    Button("Recordings") {
+                        inspector = true
+                        inspectorTab = "recordings"
+                    }
+                    .controlSize(.small)
+                case .failed(let message):
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .font(.callout)
+                    Text("Replay check failed: \(message)")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.tail)
+                    Spacer()
+                    Button("Retry") { events.retryReplayCheck() }
+                        .controlSize(.small)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background(.bar)
+            Divider()
+        }
+    }
     /// Selection count, and the Return-to-select hint while a search is typed.
     private var statusLine: some View {
         let shown = rows
@@ -213,6 +301,13 @@ struct EventView: View {
                 } else {
                     heading(event?.name ?? "Event", event.map { "\($0.sku), \(Format.dateRange($0.allDays))" } ?? "")
                     facts([("Matches", "\(event?.matches.count ?? 0)"), ("With video", "\(event?.matchesWithVideo ?? 0)"), ("Divisions", event?.divisions.map(\.name).joined(separator: ", ") ?? "")])
+                    if events.checkingRecordings {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Checking for recordings in the background…")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
                     if !livestreamDays.isEmpty {
                         section("Livestream") {
                             Text("The video the app found for each day. Change it if a link doesn't play or is the wrong broadcast.").font(.callout).foregroundStyle(.secondary)
@@ -223,7 +318,7 @@ struct EventView: View {
                     Text("Select a match to see its teams, video position and download. Shift-click or Command-click to select several.").foregroundStyle(.secondary)
                 }
             }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
-        }.inspectorColumnWidth(min: 260, ideal: 330, max: 440)
+        }
     }
     private struct LivestreamDay: Identifiable {
         let day: String

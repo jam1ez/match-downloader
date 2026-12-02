@@ -136,3 +136,21 @@ func fixture<T: Decodable>(_ name: String, as: T.Type = T.self) throws -> T {
     #expect(PlaybackMath.volume(0.5, delta: 0.1) == 0.6 && PlaybackMath.volume(0.95, delta: 0.1) == 1 && PlaybackMath.volume(0.05, delta: -0.1) == 0)
     #expect(PlaybackMath.isAtEnd(current: 59.95, duration: 60) && !PlaybackMath.isAtEnd(current: 30, duration: 60))
 }
+
+@Test func eventDateRangeAndDirectSKUExtraction() {
+    #expect(Format.eventDateRange(start: "2027-02-12T00:00:00-07:00", end: "2027-02-14T00:00:00-07:00") == "Feb 12–14, 2027")
+    #expect(Format.eventDateRange(start: "2027-02-12", end: "2027-02-12") == "Feb 12, 2027")
+    #expect(Format.eventDateRange(start: "2027-02-28", end: "2027-03-02") == "Feb 28 – Mar 2, 2027")
+    #expect(Format.eventDateRange(start: "2026-12-30", end: "2027-01-02") == "Dec 30, 2026 – Jan 2, 2027")
+    #expect(Format.eventDateRange(start: nil, end: nil) == nil)
+
+    #expect(EventCodeParser.extractDirectSKUs(from: "re-v5rc-26-4355") == ["RE-V5RC-26-4355"])
+    #expect(EventCodeParser.extractDirectSKUs(from: "https://events.vex.com/robot-competitions/vex-robotics-competition/RE-V5RC-25-0091.html") == ["RE-V5RC-25-0091"])
+    let multi = EventCodeParser.extractDirectSKUs(from: """
+        re-v5rc-26-4355, https://www.robotevents.com/robot-competitions/vex-robotics-competition/RE-V5RC-25-0091.html
+        RE-V5RC-26-4355; ve-v5-26-65786
+    """)
+    #expect(multi == ["RE-V5RC-26-4355", "RE-V5RC-25-0091", "VE-V5-26-65786"])
+    #expect(EventCodeParser.extractDirectSKUs(from: "Mecha Mayhem") == [])
+    #expect(EventCodeParser.extractDirectSKUs(from: "Mecha RE-V5RC-26-4355") == [])
+}

@@ -1,8 +1,12 @@
 """Match Downloader engine: library settings, database, and the download and encode pipeline."""
 import json, os, re, secrets, shutil, signal, sqlite3, subprocess, sys, threading, time
+from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
+from auto_timing import canonical as canonical_recording
 from events import Events
+from scouting import Scouting
 from boundaries import analyze
 from event_streams import media_url
 
@@ -11,24 +15,45 @@ ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get('MATCH_DOWNLOADER_DATA') or ROOT / 'library').resolve()
 DATA.mkdir(parents=True, exist_ok=True)
 EVENTS = Events(DATA)
+SCOUTING = Scouting(DATA)
 # The native app reads this token from <library>/.session-token; MATCH_DOWNLOADER_TOKEN overrides it.
 TOKEN = os.environ.get('MATCH_DOWNLOADER_TOKEN') or secrets.token_hex(24)
 TOKEN_FILE = DATA / '.session-token'
-API_VERSION = 3  # bump when the Mac app needs a newer engine (2: archive/remove events, quit-when-idle; 3: livestream shift)
+PID_FILE = DATA / '.session-pid'  # lets the Mac app tell a crashed engine's leftover token from a live one
+API_VERSION = 13  # Quick Scout, incremental refresh, and shared recordings
 
 def write_token_file():
     TOKEN_FILE.unlink(missing_ok=True)
     fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, 'w') as f: f.write(TOKEN)
+    PID_FILE.write_text(str(os.getpid()))
 
 def remove_token_file():
     # Only remove our own token; another server may have replaced it.
     try:
-        if TOKEN_FILE.read_text() == TOKEN: TOKEN_FILE.unlink()
+        if TOKEN_FILE.read_text() == TOKEN:
+            TOKEN_FILE.unlink()
+            if PID_FILE.read_text().strip() == str(os.getpid()): PID_FILE.unlink()
     except OSError: pass
 LOCK = threading.RLock()
 PROCESSES = {}
 BUSY = set()
+OCR_LOCK = threading.Lock()
+MEDIA_LOCK = threading.Lock()
+MEDIA_CACHE = OrderedDict()
+MEDIA_IN_FLIGHT = {}
+
+SECTION_FORMAT = ('bv*[height<=720][vcodec^=avc1][fps<=30]+ba[ext=m4a]/'
+                  'bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/b')
+
+
+@dataclass(frozen=True)
+class RecordingSource:
+    video: str
+    audio: str | None = None
+    video_agent: str | None = None
+    audio_agent: str | None = None
+    duration: float | None = None
 
 class ClosingConnection(sqlite3.Connection):
     def __exit__(self,*args):
@@ -39,22 +64,33 @@ def db():
     c = sqlite3.connect(DATA / 'library.sqlite',factory=ClosingConnection); c.row_factory = sqlite3.Row
     return c
 with db() as c:
+    # WAL lets library polls read while a worker writes, instead of waiting on the write lock.
+    c.execute('PRAGMA journal_mode=WAL')
     c.execute('CREATE TABLE IF NOT EXISTS clips(id TEXT PRIMARY KEY, title TEXT, url TEXT, start REAL, end REAL, notes TEXT, status TEXT, detail TEXT, created REAL)')
     columns={r[1] for r in c.execute('PRAGMA table_info(clips)')}
     for col in ('event_ref','match_ref'):
         if col not in columns:c.execute('ALTER TABLE clips ADD COLUMN '+col+' TEXT')
     for col,kind in [('clip_mode',"TEXT DEFAULT 'fixed'"),('source_start','REAL'),('analysis_json','TEXT'),('detect_settings','TEXT')]:
         if col not in columns:c.execute('ALTER TABLE clips ADD COLUMN '+col+' '+kind)
+    c.execute('CREATE INDEX IF NOT EXISTS clips_status ON clips(status,created)')
+    c.execute('CREATE INDEX IF NOT EXISTS clips_match ON clips(event_ref,match_ref)')
     # A trim or extension that was interrupted leaves the saved video as it was.
     for r in c.execute("SELECT id,detect_settings FROM clips WHERE clip_mode='adjust' AND status IN ('queued','downloading','processing')").fetchall():
         try:previous=json.loads(r['detect_settings'] or '{}').get('adjust') or {}
         except ValueError:previous={}
         if previous:c.execute("UPDATE clips SET start=?,end=?,clip_mode=?,detect_settings=?,status='ready',detail='Adjustment interrupted. The saved video is unchanged.' WHERE id=?",(previous.get('start'),previous.get('end'),previous.get('mode'),previous.get('detect'),r['id']))
-    c.execute("UPDATE clips SET status='failed',detail='App stopped. Retry to continue.' WHERE status IN ('queued','downloading','analyzing','processing')")
+    # Queued jobs never started, so they simply run now; only work cut off mid-step needs a retry.
+    c.execute("UPDATE clips SET status='failed',detail='App stopped. Retry to continue.' WHERE status IN ('downloading','analyzing','processing')")
+
+QUEUE_WAKE = threading.Event()  # set when a job is queued or a worker slot frees up
+
+def wake_queue():
+    QUEUE_WAKE.set()
 
 def update(id, **fields):
     with LOCK, db() as c:
         c.execute('UPDATE clips SET '+','.join(k+'=?' for k in fields)+' WHERE id=?', [*fields.values(),id])
+    if fields.get('status')=='queued':wake_queue()
 
 def seconds(value):
     parts = str(value or '0').split(':')
@@ -72,14 +108,15 @@ def source_url(value):
 
 
 LOGPOS={}  # where the running command's output starts in job.log, so progress never reads an earlier step
-def run(id, args):
+def run(id, args, private_input=False):
     log = DATA / id / 'job.log'
     with open(log,'a') as out:
         LOGPOS[id]=os.fstat(out.fileno()).st_size
         with LOCK:
             with db() as c: row=c.execute('SELECT status FROM clips WHERE id=?',(id,)).fetchone()
             if not row or row['status']=='cancelled': raise RuntimeError('Cancelled')
-            p = subprocess.Popen(args, stdout=out, stderr=subprocess.STDOUT,start_new_session=(os.name=='posix'))
+            stderr = subprocess.DEVNULL if private_input else subprocess.STDOUT
+            p = subprocess.Popen(args, stdout=out, stderr=stderr, start_new_session=(os.name=='posix'))
             PROCESSES[id]=p
         try: code=p.wait()
         finally:
@@ -186,6 +223,33 @@ def encode_mp4(id,source,output,start=None,length=None):
             Path(output).unlink(missing_ok=True)
             if i==len(encoders)-1 or str(e)=='Cancelled':raise
 
+def remux_exact_section(id, source, output, length):
+    """Reuse yt-dlp's frame-accurate section when its formats already match."""
+    if source.suffix.lower() != '.mp4':
+        return False
+    try:
+        probe = json.loads(subprocess.check_output([
+            'ffprobe', '-v', 'error', '-show_entries',
+            'format=start_time,duration:stream=codec_type,codec_name,pix_fmt,duration',
+            '-of', 'json', str(source),
+        ], timeout=10, stderr=subprocess.DEVNULL))
+        info = probe['format']
+        tracks = probe['streams']
+        video = next((s for s in tracks if s['codec_type'] == 'video'), {})
+        audio = next((s for s in tracks if s['codec_type'] == 'audio'), None)
+        if (video.get('codec_name') != 'h264' or video.get('pix_fmt') != 'yuv420p'
+                or (audio is not None and audio['codec_name'] != 'aac')
+                or abs(float(info.get('start_time') or 0)) > 0.05
+                or abs(float(video['duration']) - length) > 0.08
+                or abs(float(info['duration']) - length) > 0.08):
+            return False
+        run(id, ['ffmpeg', '-y', '-i', str(source), '-map', '0:v:0', '-map', '0:a:0?',
+                 '-c', 'copy', '-movflags', '+faststart', str(output)])
+        return True
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError, RuntimeError):
+        Path(output).unlink(missing_ok=True)
+        return False
+
 def downloaded_source(folder):
     """The merged yt-dlp output, never a leftover per-format fragment."""
     files=[p for p in folder.glob('source.*') if p.is_file() and p.suffix not in ('.part','.ytdl','.tmp') and not re.search(r'\.(?:part|temp)',p.name)]
@@ -214,10 +278,139 @@ def download_with_retries(id,folder,args,check):
             update(id,detail=f'Download interrupted. Retrying automatically ({attempt+2}/{len(RETRY_DELAYS)+1})…')
             for _ in range(RETRY_DELAYS[attempt]*2):time.sleep(.5);check()
 
+def resolve_recording(url):
+    """Resolve selected progressive tracks. Manifests and restricted sources use the regular downloader."""
+    if urlparse(url).path.lower().endswith('.mp4'):
+        return RecordingSource(url)
+    try:
+        info = json.loads(subprocess.check_output([
+            sys.executable, '-m', 'yt_dlp', '--no-playlist', '--no-warnings', '--js-runtimes', 'node',
+            '--socket-timeout', '8', '--retries', '0', '-f', SECTION_FORMAT, '--dump-single-json', '--', url,
+        ], timeout=18, stderr=subprocess.DEVNULL))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if not isinstance(info, dict) or info.get('live_status') in ('is_live', 'is_upcoming', 'post_live') or info.get('has_drm'):
+        return None
+    formats = info.get('requested_formats') or [info]
+    if len(formats) not in (1, 2):
+        return None
+    for track in formats:
+        if not isinstance(track, dict):
+            return None
+        href = urlparse(track.get('url') or '')
+        headers = track.get('http_headers') or info.get('http_headers') or {}
+        if (track.get('protocol') not in ('http', 'https') or href.scheme not in ('http', 'https')
+                or not href.hostname or href.username or href.password or track.get('has_drm')
+                or any(key.lower() in ('authorization', 'cookie', 'referer', 'origin') for key in headers)):
+            return None
+    video = formats[0]
+    if video.get('ext') != 'mp4' or not (video.get('vcodec') or '').startswith(('avc1', 'h264')):
+        return None
+    audio = formats[1] if len(formats) == 2 else None
+    if audio and (audio.get('ext') != 'm4a' or audio.get('vcodec') != 'none'):
+        return None
+
+    def user_agent(track):
+        headers = track.get('http_headers') or info.get('http_headers') or {}
+        return next((v for k, v in headers.items() if k.lower() == 'user-agent'
+                     and isinstance(v, str) and '\r' not in v and '\n' not in v), None)
+
+    duration = info.get('duration')
+    return RecordingSource(video['url'], audio['url'] if audio else None,
+                           user_agent(video), user_agent(audio) if audio else None,
+                           duration if isinstance(duration, (float, int)) and duration > 0 else None)
+
+
+def media_ttl(source):
+    """How long resolved media links stay usable: until shortly before a signed link's expire time, at most 30 minutes.
+    A link that fails is dropped from the cache at once (see download_precise_clip)."""
+    ttl = 1800
+    for address in (source.video, source.audio):
+        if not address:
+            continue
+        query = parse_qs(urlparse(address).query)
+        try:
+            expire = float((query.get('expire') or query.get('Expires') or [''])[0])
+        except ValueError:
+            continue
+        ttl = min(ttl, expire - time.time() - 120)
+    return max(60, ttl)
+
+
+def shared_recording(url, check):
+    key = canonical_recording(media_url(url))
+    host = (urlparse(key).hostname or '').removeprefix('www.')
+    if (host not in ('youtube.com', 'm.youtube.com', 'youtu.be', 'vimeo.com', 'player.vimeo.com')
+            and not urlparse(key).path.lower().endswith('.mp4')):
+        return None
+    while True:
+        check()
+        with MEDIA_LOCK:
+            cached = MEDIA_CACHE.get(key)
+            if cached and cached[0] > time.monotonic():
+                MEDIA_CACHE.move_to_end(key)
+                return cached[1]
+            pending = MEDIA_IN_FLIGHT.get(key)
+            if pending is None:
+                MEDIA_IN_FLIGHT[key] = threading.Event()
+                break
+        pending.wait(0.2)
+
+    result = None
+    try:
+        result = resolve_recording(key)
+        return result
+    finally:
+        with MEDIA_LOCK:
+            MEDIA_CACHE[key] = (time.monotonic() + (media_ttl(result) if result else 15), result)
+            MEDIA_CACHE.move_to_end(key)
+            if len(MEDIA_CACHE) > 24:
+                MEDIA_CACHE.popitem(last=False)
+            MEDIA_IN_FLIGHT.pop(key).set()
+
+
+def download_precise_clip(id, url, start, end, output, check):
+    source = shared_recording(url, check)
+    if source is None or (source.duration and end > source.duration):
+        return False
+
+    def input_args(address, agent):
+        arguments = ['-rw_timeout', '8000000']
+        if agent:
+            arguments += ['-user_agent', agent]
+        return arguments + ['-ss', str(start), '-accurate_seek', '-i', address]
+
+    length = end - start
+    args = ['ffmpeg', '-y', '-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:1']
+    args += input_args(source.video, source.video_agent)
+    if source.audio:
+        args += input_args(source.audio, source.audio_agent)
+    args += ['-map', '0:v:0', '-map', '1:a:0' if source.audio else '0:a:0?', '-t', str(length)]
+    args += video_encoders()[0] + ['-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart', str(output)]
+    try:
+        check()
+        run(id, args, private_input=True)
+        seconds_written = subprocess.check_output([
+            'ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=duration',
+            '-of', 'default=noprint_wrappers=1:nokey=1', str(output),
+        ], timeout=10, stderr=subprocess.DEVNULL)
+        if abs(float(seconds_written) - length) <= 0.08:
+            return True
+    except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
+        key = canonical_recording(media_url(url))
+        with MEDIA_LOCK:
+            current = MEDIA_CACHE.get(key)
+            if current and current[1] is source:
+                MEDIA_CACHE[key] = (time.monotonic() + 15, None)
+    output.unlink(missing_ok=True)
+    check()
+    return False
+
+
 def section_args(folder,url,start,end):
     """yt-dlp arguments for downloading one section of a recording to folder/source.*"""
     return [sys.executable,'-m','yt_dlp','--no-playlist','--no-warnings','--newline','--retries','3','--socket-timeout','30','--js-runtimes','node',
-            '-f','bv*[height<=720][vcodec^=avc1][fps<=30]+ba[ext=m4a]/bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/b',
+            '-f', SECTION_FORMAT,
             '--merge-output-format','mp4','--download-sections',f"*{start}-{end}",'--force-keyframes-at-cuts',
             '-o',str(folder/'source.%(ext)s'),'--',media_url(url)]
 
@@ -271,6 +464,15 @@ def process_clip(id):
             else:update(id,status='downloading',detail='Preparing the recording…')
         mode=row.get('clip_mode') or 'fixed'
         if mode=='adjust':return process_adjust(id,row)
+        output = folder/'clip.tmp.mp4'
+        if mode == 'fixed':
+            update(id, source_start=row['start'])
+            if download_precise_clip(id, row['url'], row['start'], row['end'], output, check):
+                with LOCK:
+                    check()
+                    output.replace(folder/'clip.mp4')
+                    update(id, status='ready', detail='Saved on this laptop')
+                return
         source_start=row.get('source_start') or 0
         if mode=='reviewed':
             source=folder/'review.mp4'
@@ -289,9 +491,17 @@ def process_clip(id):
             source=downloaded_source(folder);check()
             relative_start=0;relative_end=row['end']-row['start']
             if dynamic:
-                update(id,status='analyzing',detail='Reading the on-screen match clock. Following autonomous, the pause, and driver control…')
                 try:
-                    result=analyze(source,folder,settings['anchor']-source_start,settings.get('label',''),settings.get('format','two-phase'),lambda args:run(id,args),check,settings.get('lead',5),settings.get('tail',5))
+                    if not OCR_LOCK.acquire(blocking=False):
+                        update(id,status='analyzing',detail='Waiting for the current match clock analysis…')
+                        while not OCR_LOCK.acquire(timeout=0.2):
+                            check()
+                    try:
+                        check()
+                        update(id,status='analyzing',detail='Reading the on-screen match clock. Following autonomous, the pause, and driver control…')
+                        result=analyze(source,folder,settings['anchor']-source_start,settings.get('label',''),settings.get('format','two-phase'),lambda args:run(id,args),check,settings.get('lead',5),settings.get('tail',5))
+                    finally:
+                        OCR_LOCK.release()
                 except Exception as e:
                     check();result={'confidence':'review','reason':str(e)[-500:]}
                 check()
@@ -307,7 +517,10 @@ def process_clip(id):
                 relative_start=result['start'];relative_end=result['end']
                 update(id,start=source_start+relative_start,end=source_start+relative_end)
         check();update(id,status='processing',detail='Trimming to the actual match boundaries…' if mode!='fixed' else 'Preparing a laptop-compatible MP4…')
-        encode_mp4(id,source,folder/'clip.tmp.mp4',relative_start,relative_end-relative_start)
+        length = relative_end-relative_start
+        if mode != 'fixed' or not remux_exact_section(id, source, output, length):
+            check()
+            encode_mp4(id, source, output, relative_start, length)
         with LOCK:
             check();(folder/'clip.tmp.mp4').replace(folder/'clip.mp4')
             detail='Saved on this laptop'
@@ -326,6 +539,7 @@ def worker(id):
     try: process_clip(id)
     finally:
         with LOCK: BUSY.discard(id)
+        wake_queue()
 
 ACTIVE_STATUSES=('queued','downloading','analyzing','processing')
 QUIT_WHEN_IDLE=threading.Event()
@@ -349,6 +563,7 @@ MAX_PARALLEL=parallel_limit()  # downloads running at the same time
 def queue_loop(stop=None):
     while not (stop and stop.is_set()):
         started=False
+        QUEUE_WAKE.clear()  # cleared before reading, so a job queued from here on wakes the next wait
         with LOCK: free=MAX_PARALLEL-len(BUSY)
         if free>0:
             with db() as c: rows=c.execute("SELECT id FROM clips WHERE status='queued' ORDER BY created LIMIT ?",(MAX_PARALLEL,)).fetchall()
@@ -359,4 +574,5 @@ def queue_loop(stop=None):
                     BUSY.add(row['id']);LASTPROG.pop(row['id'],None)
                     with PROGLOCK:LOGSEEN.pop(row['id'],None)
                 threading.Thread(target=worker,args=(row['id'],),daemon=True).start();started=True
-        if not started:time.sleep(.5)
+        # Woken straight away by new work or a free slot; the timeout is only a safety net.
+        if not started:QUEUE_WAKE.wait(2)

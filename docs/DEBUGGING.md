@@ -7,6 +7,7 @@ actually happened here; each rule names the failure that taught it.
 
 - **Never touch the real `library/`.** Test against a copy or a temp directory: `MATCH_DOWNLOADER_DATA=<dir>`
   and port **8799**. Never run two engines on one library.
+  If another test owns 8799, the native `--smoke-test` accepts an explicit free `--port`. Leave the other engine alone.
 - **Don't switch branches.** Other work is often uncommitted in the same tree. Stage only your own hunks
   (`git hash-object -w` + `git update-index --cacheinfo` for files with mixed edits) and commit only when asked.
 - **No screenshots or computer use** unless the user asks; they send their own. Say plainly what you could not

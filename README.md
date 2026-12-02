@@ -36,6 +36,7 @@ Other things you can do:
 
 - Schedules you've opened stay on your Mac and work offline. Loading events, previewing and downloading need internet.
 - **Settings** (the gear in the sidebar, or Command-comma) holds the set-once choices: downloads at once (1 to 4; `MATCH_DOWNLOADER_PARALLEL` still overrides it), download defaults such as clip length and lead-in, updating the event catalogue (it also updates itself once a day), and an Advanced tab with a shift for every download, the log and the older web version.
+- **Settings → Events** accepts a VEX Events API key for direct event lookups. The Mac app saves it in Keychain. The standalone engine accepts `VEX_EVENTS_API_KEY`. Lookups without a key use the shared OpenScout connection.
 - Saved videos are in `library/`. Back up that whole folder. Set `MATCH_DOWNLOADER_DATA` to move it.
 - Video positions are estimates. Preview a match before downloading.
 - No logins, DRM or paywalled videos. Only download recordings you're allowed to.

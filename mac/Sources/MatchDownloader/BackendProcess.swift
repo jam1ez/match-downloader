@@ -45,7 +45,7 @@ struct BackendConfiguration: Sendable {
 @MainActor
 final class BackendProcess {
     /// The engine version this app needs (`API_VERSION` in jobs.py).
-    static let engineAPI = 3
+    static let engineAPI = 13
     let configuration: BackendConfiguration
     private(set) var process: Process?
     private var log: FileHandle?
@@ -66,6 +66,7 @@ final class BackendProcess {
             _ = try? await configuration.client.quitWhenIdle(false)
             return
         }
+        clearStaleSession()
         guard !FileManager.default.fileExists(atPath: SessionToken.fileURL(dataDirectory: configuration.data).path) else {
             throw APIError.badResponse("This library has an engine session on another port or a stale session token. Quit the other engine before reopening this library.")
         }
@@ -101,6 +102,17 @@ final class BackendProcess {
             }
             throw APIError.unreachable("The engine took too long to start. Check desktop.log in your library.")
         } catch { stop(); throw error }
+    }
+    /// An engine that crashed or was force-quit leaves its token behind, which would block every later launch.
+    /// The engine records its process ID beside the token: if that process is gone, the token is stale.
+    /// Without a recorded ID (an older engine) nothing is removed and the user is asked to quit it.
+    private func clearStaleSession() {
+        let pidURL = configuration.data.appendingPathComponent(".session-pid")
+        guard let text = try? String(contentsOf: pidURL, encoding: .utf8),
+              let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0 else { return }
+        guard kill(pid, 0) != 0, errno == ESRCH else { return }
+        try? FileManager.default.removeItem(at: SessionToken.fileURL(dataDirectory: configuration.data))
+        try? FileManager.default.removeItem(at: pidURL)
     }
     private func validate(_ health: Health) throws {
         guard health.app == "Match Downloader" else {

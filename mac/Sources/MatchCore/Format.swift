@@ -32,6 +32,85 @@ public enum Format {
         guard let first = days.first, let last = days.last else { return "" }
         return first == last ? dayName(first) : "\(dayName(first)) – \(dayName(last))"
     }
+    public static func eventDateRange(start: String?, end: String?) -> String? {
+        guard let startDay = parseCalendarDay(start) else { return nil }
+        guard let endDay = parseCalendarDay(end) else { return formatEventDate(startDay, includeYear: true) }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .gmt
+        if cal.isDate(startDay, inSameDayAs: endDay) || endDay < startDay {
+            return formatEventDate(startDay, includeYear: true)
+        }
+        let sComps = cal.dateComponents([.year, .month, .day], from: startDay)
+        let eComps = cal.dateComponents([.year, .month, .day], from: endDay)
+        if sComps.year == eComps.year && sComps.month == eComps.month, let eDay = eComps.day, let year = eComps.year {
+            let monthDay = startDay.formatted(Date.FormatStyle(timeZone: .gmt).month(.abbreviated).day().locale(Locale(identifier: "en_US_POSIX")))
+            return "\(monthDay)–\(eDay), \(year)"
+        }
+        if sComps.year == eComps.year {
+            let startText = formatEventDate(startDay, includeYear: false)
+            let endText = formatEventDate(endDay, includeYear: true)
+            return "\(startText) – \(endText)"
+        }
+        return "\(formatEventDate(startDay, includeYear: true)) – \(formatEventDate(endDay, includeYear: true))"
+    }
+    public static func isUpcomingEvent(start: String?, end: String?, today: Date = .now) -> Bool {
+        guard let endDay = (end ?? start)?.prefix(10), endDay.count == 10 else { return true }
+        let todayDay = today.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
+        return endDay >= todayDay[...]
+    }
+    private static func parseCalendarDay(_ value: String?) -> Date? {
+        guard let value, value.count >= 10 else { return nil }
+        return try? Date.ISO8601FormatStyle(timeZone: .gmt).year().month().day().parse(String(value.prefix(10)))
+    }
+    private static func formatEventDate(_ date: Date, includeYear: Bool) -> String {
+        var style = Date.FormatStyle(timeZone: .gmt).month(.abbreviated).day()
+        if includeYear { style = style.year() }
+        return date.formatted(style.locale(Locale(identifier: "en_US_POSIX")))
+    }
+}
+
+public enum EventCodeParser {
+    private static let skuRegex = try! NSRegularExpression(pattern: "(?<![A-Z0-9-])(?:RE|VE)-[A-Z0-9]+-\\d{2}-\\d+(?![A-Z0-9-])")
+    private static let allowedHosts: Set<String> = ["events.vex.com", "www.events.vex.com", "robotevents.com", "www.robotevents.com"]
+
+    public static func extractDirectSKUs(from input: String) -> [String] {
+        let tokens = input.components(separatedBy: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",;")))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !tokens.isEmpty else { return [] }
+        var seen = Set<String>()
+        var result: [String] = []
+        for token in tokens {
+            guard let sku = extractSingleSKU(token) else { return [] }
+            if seen.insert(sku).inserted { result.append(sku) }
+        }
+        return result
+    }
+
+    public static func extractSingleSKU(_ raw: String) -> String? {
+        var text = raw.removingPercentEncoding ?? raw
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if text.contains("://") {
+            guard let url = URLComponents(string: text),
+                  let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+                  let host = url.host?.lowercased(), allowedHosts.contains(host) else {
+                return nil
+            }
+            text = url.path
+        }
+        let upper = text.uppercased()
+        let range = NSRange(upper.startIndex..<upper.endIndex, in: upper)
+        guard let match = skuRegex.firstMatch(in: upper, range: range),
+              let matchRange = Range(match.range, in: upper) else {
+            return nil
+        }
+        // Raw non-URL inputs must basically be the SKU itself (no extra unrelated words)
+        if !raw.contains("://"), upper != String(upper[matchRange]) {
+            return nil
+        }
+        return String(upper[matchRange])
+    }
 }
 
 public enum Labels {

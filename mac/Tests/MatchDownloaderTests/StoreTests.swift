@@ -83,14 +83,21 @@ struct StoreTests {
         let store = EventStore(); store.client = client
         let first = Task { await store.load("A") }
         try await waitFor { StoreProtocol.responses.pending == 1 }
+        #expect(!store.loading)
+        #expect(store.event?.sku == "A")
         #expect(store.working)
+        #expect(store.replayStatus == .findingPositions)
         await store.load(destination)
-        StoreProtocol.responses.releaseFirst()
-        await first.value
         #expect(!store.working)
         #expect(!store.loading)
-        if destination == "B" { #expect(store.event?.sku == "B") }
-        else { #expect(store.error == "Event unavailable") }
+        StoreProtocol.responses.releaseFirst()
+        await first.value
+        if destination == "B" {
+            #expect(store.event?.sku == "B")
+            #expect(store.replayStatus == .idle)
+        } else {
+            #expect(store.error == "Event unavailable")
+        }
     }
     @Test func staleTimingDoesNotUnlockNewTiming() async throws {
         let (client, session) = setup(); defer { session.invalidateAndCancel() }
@@ -100,10 +107,12 @@ struct StoreTests {
         let second = Task { await store.load("C") }
         try await waitFor { StoreProtocol.responses.pending == 2 }
         StoreProtocol.responses.releaseFirst(); await first.value
+        try await waitFor { StoreProtocol.responses.pending == 1 }
         #expect(store.working)
         StoreProtocol.responses.releaseFirst(); await second.value
-        #expect(!store.working)
+        try await waitFor { !store.working }
         #expect(store.event?.sku == "C")
+        #expect(store.replayStatus == .idle)
     }
     @Test func staleEditDoesNotUnlockTimingOrPublishItsError() async throws {
         let (client, session) = setup(); defer { session.invalidateAndCancel() }
@@ -123,7 +132,20 @@ struct StoreTests {
         #expect(store.working)
         #expect(store.error == nil)
         StoreProtocol.responses.releaseFirst(); await load.value
-        #expect(!store.working)
+        try await waitFor { !store.working }
+    }
+    @Test func openLoadedOpensScheduleImmediatelyAndRunsBackgroundReplayCheck() async throws {
+        let (client, session) = setup(); defer { session.invalidateAndCancel() }
+        let store = EventStore(); store.client = client
+        let detail = try await client.loadEvent(sku: "A")
+        store.openLoaded(detail)
+        #expect(store.event?.sku == "A")
+        #expect(!store.loading)
+        try await waitFor { StoreProtocol.responses.pending == 1 }
+        #expect(store.replayStatus == .findingPositions)
+        StoreProtocol.responses.releaseFirst()
+        try await waitFor { !store.working }
+        #expect(store.replayStatus == .idle)
     }
     @Test func pollingClearsRecoveredErrorAndPreservesOtherErrors() async throws {
         let (client, session) = setup(); defer { session.invalidateAndCancel() }
