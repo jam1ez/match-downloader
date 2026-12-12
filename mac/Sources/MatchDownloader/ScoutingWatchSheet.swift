@@ -52,6 +52,7 @@ struct ScoutingWatchSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        if queue.entries.indices.contains(index) {
         let entry = queue.entries[index]
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
@@ -110,6 +111,10 @@ struct ScoutingWatchSheet: View {
             let unfinished = queue.entries.firstIndex { !progress.watched.contains($0.id) }
             let resume = queue.entries.firstIndex { $0.id == progress.currentID && !progress.watched.contains($0.id) }
             move(to: resume ?? unfinished ?? 0)
+        }
+        } else {
+            ContentUnavailableView("No Matches to Watch", systemImage: "play.slash")
+                .frame(width: 480, height: 240)
         }
     }
 

@@ -325,3 +325,9 @@ Before long polish/review: inspect source with apple-design references; improve 
 - Added **Watch Picks** to Suggested. The queue prefers downloaded clips, opens only the current player, and remembers order, watched matches, flags, and the current pick per plan on this Mac.
 - Compatible Quick Downloads reuse recording resolution in memory and perform an accurate single cut. The network range fixture verified one resolver call for two clips, the requested start frame, and separate audio. For one copied 40-second clip, median child CPU time fell from 31.48 s to 3.96 s and wall time rose from 4.10 s to 5.48 s.
 - Signed and installed the API 13 app. Passed 121 Python, 52 Swift, and 6 preview tests, plus native startup and engine cleanup against a copied library.
+
+## Reliability, HTTP keep-alive, and inspector polish (2026-12-02)
+
+- **Engine & download reliability (`67bb887`)**: Enabled SQLite WAL mode and indexes, event-driven `QUEUE_WAKE`, signed media URL TTL (`media_ttl`), `.session-pid` stale-token recovery, `LibraryStore.sameIgnoringProgress` + `startBackgroundWatch()`, resilient bulk Stop/Retry/Delete, and clearer timeout/404 messages.
+- **HTTP keep-alive pooling (`events.py`)**: Added thread-safe `urllib3.PoolManager` connection reuse in `remote()` (with automatic fallback when `urlopen` is patched in tests or `urllib3` is unavailable) to avoid per-request TLS handshakes during multi-event scans.
+- **Inspector wrapping & async clip export**: Moved `WrapLayout` (with max-width clamping) into `Theme.swift` and applied it to `DownloadInspector`, `EventView.livestreamRow`, and `RecordingsInspector`; moved `DownloadsView.save` MP4 export off `@MainActor` via `FileManager.copyItem` + `replaceItemAt`; added an empty-queue guard in `ScoutingWatchSheet`.

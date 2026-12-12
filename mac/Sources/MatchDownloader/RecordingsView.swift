@@ -23,7 +23,7 @@ struct RecordingsInspector: View {
                         Text(recording.label).font(.headline)
                         Text("\(Format.dayName(recording.date)), \(event.divisions.first { $0.id == recording.divisionId }?.name ?? "All divisions")").foregroundStyle(.secondary)
                         Text(syncText(recording)).foregroundStyle(.secondary)
-                        HStack {
+                        WrapLayout(spacing: 8, lineSpacing: 6) {
                             Button("Edit…") { edit = RecordingEdit(draft: StreamDraft(editing: recording)) }
                             Button("Preview") { preview(recording) }
                             Button("Remove…", role: .destructive) { removing = recording }

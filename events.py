@@ -10,6 +10,18 @@ from urllib.error import HTTPError, URLError
 from worlds import timestamps as worlds_timestamps
 from event_streams import apply_streams, normalize_stream, video_url, event_days, number, TIMING_OFFSET_LIMIT, timestamp as stream_timestamp
 
+_STDLIB_URLOPEN = urlopen
+try:
+    import urllib3 as _urllib3
+    _HTTP_POOL = _urllib3.PoolManager(
+        num_pools=8,
+        maxsize=8,
+        retries=_urllib3.Retry(total=False, redirect=5, remove_headers_on_redirect=['Authorization']),
+    )
+except Exception:
+    _urllib3 = None
+    _HTTP_POOL = None
+
 HEADERS={'User-Agent':'Mozilla/5.0 (Match Downloader local match library)','Accept':'application/json','Origin':'https://openscout.ing','Referer':'https://openscout.ing/'}
 PROXY_REQUEST_INTERVAL = 0.35
 MAX_RATE_LIMIT_WAIT = 15
@@ -40,6 +52,26 @@ def remote(url, token=None):
     if token:
         headers.pop('Origin')
         headers.pop('Referer')
+    if urlopen is _STDLIB_URLOPEN and _HTTP_POOL is not None:
+        pool_headers = dict(headers)
+        if token:
+            pool_headers['Authorization'] = 'Bearer ' + token
+        try:
+            r = _HTTP_POOL.request('GET', url, headers=pool_headers, timeout=40.0)
+            if r.status >= 400:
+                if r.status == 429:
+                    raise EventRateLimit(retry_after_seconds(r.headers.get('Retry-After')) if r.headers else None, bool(token))
+                if token and r.status in (401, 403):
+                    raise ValueError('VEX Events rejected the API key. Check the key in Settings → Events.')
+                raise ValueError(f'Event service returned HTTP {r.status}. Try again later.')
+            try:
+                return json.loads(r.data)
+            except ValueError:
+                raise ValueError('Cannot reach the event service. Saved events remain available offline.') from None
+        except (EventRateLimit, ValueError):
+            raise
+        except Exception:
+            raise ValueError('Cannot reach the event service. Saved events remain available offline.') from None
     request = Request(url, headers=headers)
     if token:
         request.add_unredirected_header('Authorization', 'Bearer '+token)
@@ -177,8 +209,11 @@ class Events:
         return rows if isinstance(rows, list) else []
 
     def load(self,value,refresh=False,token='',schedule_only=False):
-        sku=self.sku(value); cached=self.read(sku)
-        if cached and not refresh:return dict(apply_streams(cached),cached=True)
+        sku=self.sku(value)
+        with self.lock:
+            cached = self.read(sku)
+            if cached and not refresh:
+                return dict(apply_streams(cached), cached=True)
         catalogue=self.read('catalogue') or []
         preset=next((e for e in catalogue if e['sku']==sku),None)
         rows=[]; warning=''; event=None
@@ -223,40 +258,41 @@ class Events:
         divs={str(d['id']):d['name'] for d in (event or {}).get('divisions',[])} or (preset or {}).get('divisions',{})
         matches=[normalize(r,divs) for r in rows]
         for m in matches:m['_baseVideo']={k:m.get(k) for k in ('timestamp','url','available','timing')}
-        cached=self.read(sku) or cached
-        if cached:
-            old={r['key']:r for r in cached['matches']}
-            for m in matches:
-                previous=old.get(m['key'],{})
-                if schedule_only and previous.get('_baseVideo', {}).get('available'):
-                    m['_baseVideo'] = previous['_baseVideo']
-                if previous.get('timing') in ('Manual calibration','Recording calibration'):
-                    for k in ('timestamp','url','available','timing'):m[k]=previous[k]
-                    m['_manualVideo']={k:previous[k] for k in ('timestamp','url','available','timing')}
-        data={
-            'sku':sku,
-            'name':(event or {}).get('name') or (preset or {}).get('name') or sku,
-            'divisions':[{'id':id,'name':name} for id,name in sorted(({m['divisionId']:m['division'] for m in matches} or divs).items())],
-            'matches':sorted(matches,key=match_order),
-            'fetched':time.time(),
-            'warning':warning,
-            'cached':False,
-            'recordingFeedPending': schedule_only and event is not None,
-            'id':(event or {}).get('id'),
-            'start':(event or {}).get('start') or (cached or {}).get('start'),
-            'end':(event or {}).get('end') or (cached or {}).get('end'),
-            'program':(event or {}).get('program'),
-            'season':(event or {}).get('season') or (cached or {}).get('season'),
-            'location':(event or {}).get('location'),
-            'sourceUrl':'https://events.vex.com/robot-competitions/'+('vex-iq-competition/' if any(t in sku for t in ('VIQ','VE-IQ')) else 'vex-robotics-competition/')+sku+'.html',
-            'streams':(cached or {}).get('streams',[]),
-            'streamChoices':(cached or {}).get('streamChoices',{}),
-            'discovery':(cached or {}).get('discovery'),
-            'autoTiming':(cached or {}).get('autoTiming'),
-            'recordingDurations':(cached or {}).get('recordingDurations',{}),
-            'timingOffset':(cached or {}).get('timingOffset',0),
-        }
-        apply_streams(data);self.write(sku,data);return data
+        with self.lock:
+            cached=self.read(sku) or cached
+            if cached:
+                old={r['key']:r for r in cached['matches']}
+                for m in matches:
+                    previous=old.get(m['key'],{})
+                    if schedule_only and previous.get('_baseVideo', {}).get('available'):
+                        m['_baseVideo'] = previous['_baseVideo']
+                    if previous.get('timing') in ('Manual calibration','Recording calibration'):
+                        for k in ('timestamp','url','available','timing'):m[k]=previous[k]
+                        m['_manualVideo']={k:previous[k] for k in ('timestamp','url','available','timing')}
+            data={
+                'sku':sku,
+                'name':(event or {}).get('name') or (preset or {}).get('name') or sku,
+                'divisions':[{'id':id,'name':name} for id,name in sorted(({m['divisionId']:m['division'] for m in matches} or divs).items())],
+                'matches':sorted(matches,key=match_order),
+                'fetched':time.time(),
+                'warning':warning,
+                'cached':False,
+                'recordingFeedPending': schedule_only and event is not None,
+                'id':(event or {}).get('id'),
+                'start':(event or {}).get('start') or (cached or {}).get('start'),
+                'end':(event or {}).get('end') or (cached or {}).get('end'),
+                'program':(event or {}).get('program'),
+                'season':(event or {}).get('season') or (cached or {}).get('season'),
+                'location':(event or {}).get('location'),
+                'sourceUrl':'https://events.vex.com/robot-competitions/'+('vex-iq-competition/' if any(t in sku for t in ('VIQ','VE-IQ')) else 'vex-robotics-competition/')+sku+'.html',
+                'streams':(cached or {}).get('streams',[]),
+                'streamChoices':(cached or {}).get('streamChoices',{}),
+                'discovery':(cached or {}).get('discovery'),
+                'autoTiming':(cached or {}).get('autoTiming'),
+                'recordingDurations':(cached or {}).get('recordingDurations',{}),
+                'timingOffset':(cached or {}).get('timingOffset',0),
+            }
+            apply_streams(data);self.write(sku,data);return data
     def calibrate(self,sku,key,url,timestamp):
         with self.lock:return self._calibrate(sku,key,url,timestamp)
     def _calibrate(self,sku,key,url,timestamp):

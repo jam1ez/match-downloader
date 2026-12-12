@@ -352,7 +352,7 @@ struct EventView: View {
                 Text(row.manual == nil ? "Automatic" : "Manual").font(.callout).foregroundStyle(.secondary)
             }
             Text("\(platform(row.url)) · \(Format.plural(row.count, "match", "matches")) with video").font(.callout).foregroundStyle(.secondary)
-            HStack {
+            WrapLayout(spacing: 8, lineSpacing: 8) {
                 Button("Change") {
                     livestream = RecordingEdit(draft: row.manual.map { StreamDraft(editing: $0) } ?? StreamDraft(label: "Livestream", date: row.day, divisionId: "*"))
                 }.inspectorButton()

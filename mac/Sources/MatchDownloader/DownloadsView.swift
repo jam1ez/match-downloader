@@ -144,11 +144,19 @@ Picker("Show Downloads", selection: $scope) {
     private func save(_ clip: Clip) {
         let panel = NSSavePanel(); panel.allowedContentTypes = [.mpeg4Movie]; panel.nameFieldStringValue = clip.title.replacingOccurrences(of: "/", with: "-") + ".mp4"
         guard panel.runModal() == .OK, let destination = panel.url else { return }
-        do {
-            let source = URL(fileURLWithPath: store.storage).appendingPathComponent(clip.id).appendingPathComponent("clip.mp4")
-            // NSSavePanel has confirmed replacement; an atomic write preserves an existing destination if reading fails.
-            try Data(contentsOf: source, options: .mappedIfSafe).write(to: destination, options: .atomic)
-        } catch { store.error = error.localizedDescription }
+        let source = URL(fileURLWithPath: store.storage).appendingPathComponent(clip.id).appendingPathComponent("clip.mp4")
+        let targetStore = store
+        Task.detached(priority: .userInitiated) {
+            do {
+                let fm = FileManager.default
+                let temp = destination.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).tmp.mp4")
+                defer { try? fm.removeItem(at: temp) }
+                try fm.copyItem(at: source, to: temp)
+                _ = try fm.replaceItemAt(destination, withItemAt: temp)
+            } catch {
+                await MainActor.run { targetStore.error = error.localizedDescription }
+            }
+        }
     }
 }
 
@@ -167,7 +175,7 @@ struct DownloadInspector: View {
                 InspectorProgress(clip: clip)
                 if clip.status == "failed" { Text(Labels.failure(clip.detail)).foregroundStyle(.red).textSelection(.enabled) }
                 else if let detail = clip.detail, !detail.isEmpty { Text(detail).foregroundStyle(.secondary).textSelection(.enabled) }
-                HStack {
+                WrapLayout(spacing: 8, lineSpacing: 8) {
                     if clip.status == "ready" { Button("Play", action: play).inspectorButton(); Button("Adjust Length…", action: adjust).inspectorButton() }
                     if clip.status == "needs_review" { Button("Check Start and End…", action: review).inspectorButton() }
                     if let url = URL(string: clip.url) { Link("Open Recording", destination: url) }

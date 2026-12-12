@@ -564,15 +564,18 @@ def queue_loop(stop=None):
     while not (stop and stop.is_set()):
         started=False
         QUEUE_WAKE.clear()  # cleared before reading, so a job queued from here on wakes the next wait
-        with LOCK: free=MAX_PARALLEL-len(BUSY)
-        if free>0:
-            with db() as c: rows=c.execute("SELECT id FROM clips WHERE status='queued' ORDER BY created LIMIT ?",(MAX_PARALLEL,)).fetchall()
-            for row in rows:
-                with LOCK:
+        to_start=[]
+        with LOCK:
+            free=MAX_PARALLEL-len(BUSY)
+            if free>0:
+                with db() as c: rows=c.execute("SELECT id FROM clips WHERE status='queued' ORDER BY created LIMIT ?",(MAX_PARALLEL,)).fetchall()
+                for row in rows:
                     if len(BUSY)>=MAX_PARALLEL:break
                     if row['id'] in BUSY:continue
                     BUSY.add(row['id']);LASTPROG.pop(row['id'],None)
                     with PROGLOCK:LOGSEEN.pop(row['id'],None)
-                threading.Thread(target=worker,args=(row['id'],),daemon=True).start();started=True
+                    to_start.append(row['id'])
+        for clip_id in to_start:
+            threading.Thread(target=worker,args=(clip_id,),daemon=True).start();started=True
         # Woken straight away by new work or a free slot; the timeout is only a safety net.
         if not started:QUEUE_WAKE.wait(2)
