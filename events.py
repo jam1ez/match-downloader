@@ -8,7 +8,7 @@ from urllib.parse import urlencode, urlparse, parse_qs
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 from worlds import timestamps as worlds_timestamps
-from event_streams import apply_streams, normalize_stream, video_url, event_days, number, TIMING_OFFSET_LIMIT, timestamp as stream_timestamp
+from event_streams import apply_streams, normalize_stream, recording_key, video_url, event_days, number, TIMING_OFFSET_LIMIT, timestamp as stream_timestamp
 
 _STDLIB_URLOPEN = urlopen
 try:
@@ -25,6 +25,42 @@ except Exception:
 HEADERS={'User-Agent':'Mozilla/5.0 (Match Downloader local match library)','Accept':'application/json','Origin':'https://openscout.ing','Referer':'https://openscout.ing/'}
 PROXY_REQUEST_INTERVAL = 0.35
 MAX_RATE_LIMIT_WAIT = 15
+
+BUILT_IN_EVENTS = {
+    'VE-V5-26-65538': {
+        'sku': 'VE-V5-26-65538',
+        'name': 'Slugger Signature Event (Middle School): Downtown Louisville Kentucky',
+        'divisions': {'1': 'Division 1'},
+        'start': '2026-12-06T00:00:00-05:00',
+        'end': '2026-12-07T00:00:00-05:00',
+    },
+}
+
+# VEX Events Webcast for VE-V5-26-65538. Each competition day has its own broadcast.
+BUILT_IN_RECORDINGS = {
+    'VE-V5-26-65538': (
+        {'label': 'Nucor Middle School · Day 1', 'date': '2026-12-06',
+         'url': 'https://youtube.com/live/z9TfPwHwjsI?feature=share'},
+        {'label': 'Nucor Middle School · Day 2', 'date': '2026-12-07',
+         'url': 'https://youtube.com/live/fuyF78qDWdY?feature=share'},
+    ),
+}
+
+
+def add_builtin_recordings(event):
+    recordings = BUILT_IN_RECORDINGS.get(event['sku'])
+    if not recordings or event.get('builtInRecordingsAdded'):
+        return False
+    streams = event.setdefault('streams', [])
+    existing = {(recording_key(s['url']), s['date']) for s in streams}
+    division = '1' if any(d['id'] == '1' for d in event.get('divisions', [])) else '*'
+    for recording in recordings:
+        if (recording_key(recording['url']), recording['date']) not in existing:
+            streams.append(normalize_stream(event, dict(recording, divisionId=division, fillOnly=True)))
+            event.pop('autoTiming', None)
+    # Keep edits and removals when the saved schedule is reopened or refreshed.
+    event['builtInRecordingsAdded'] = True
+    return True
 
 
 class EventRateLimit(ValueError):
@@ -172,15 +208,23 @@ class Events:
         return m.group()
     def catalogue(self,refresh=False):
         cached=self.read('catalogue')
-        if cached and not refresh:return {'events':cached,'offline':False,'cached':True}
-        try:
-            routes=remote('https://jumper.robostem.org/api/get-all-routes')
-            if not isinstance(routes,list):raise ValueError('Invalid event catalogue')
-            data=[{'sku':self.sku(r['sku']),'name':r.get('label') or r['sku'],'divisions':r.get('divisionNames') or {}} for r in routes if r.get('sku')]
-            self.write('catalogue',data);return {'events':data,'cached':False,'offline':False}
-        except ValueError:
-            if cached:return {'events':cached,'offline':True,'cached':True}
-            raise
+        data = cached or []
+        offline = False
+        used_cache = True
+        if not cached or refresh:
+            try:
+                routes=remote('https://jumper.robostem.org/api/get-all-routes')
+                if not isinstance(routes,list):raise ValueError('Invalid event catalogue')
+                data=[{'sku':self.sku(r['sku']),'name':r.get('label') or r['sku'],'divisions':r.get('divisionNames') or {}} for r in routes if r.get('sku')]
+                self.write('catalogue',data)
+                used_cache = False
+            except ValueError:
+                offline = True
+        by_sku = {event['sku']: event for event in data}
+        for sku, built_in in BUILT_IN_EVENTS.items():
+            upstream = by_sku.get(sku, {})
+            by_sku[sku] = dict(built_in, divisions=upstream.get('divisions') or built_in['divisions'])
+        return {'events': list(by_sku.values()), 'cached': used_cache, 'offline': offline}
     def re_get(self,path,query=None,token=''):
         authenticated = bool(token)
         while True:
@@ -212,10 +256,12 @@ class Events:
         sku=self.sku(value)
         with self.lock:
             cached = self.read(sku)
+            if cached and add_builtin_recordings(cached):
+                self.write(sku, apply_streams(cached))
             if cached and not refresh:
                 return dict(apply_streams(cached), cached=True)
         catalogue=self.read('catalogue') or []
-        preset=next((e for e in catalogue if e['sku']==sku),None)
+        preset=next((e for e in catalogue if e['sku']==sku),BUILT_IN_EVENTS.get(sku))
         rows=[]; warning=''; event=None
         if not schedule_only:
             try:
@@ -292,6 +338,9 @@ class Events:
                 'recordingDurations':(cached or {}).get('recordingDurations',{}),
                 'timingOffset':(cached or {}).get('timingOffset',0),
             }
+            if cached and cached.get('builtInRecordingsAdded'):
+                data['builtInRecordingsAdded'] = True
+            add_builtin_recordings(data)
             apply_streams(data);self.write(sku,data);return data
     def calibrate(self,sku,key,url,timestamp):
         with self.lock:return self._calibrate(sku,key,url,timestamp)

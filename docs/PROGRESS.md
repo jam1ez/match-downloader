@@ -331,3 +331,9 @@ Before long polish/review: inspect source with apple-design references; improve 
 - **Engine & download reliability (`67bb887`)**: Enabled SQLite WAL mode and indexes, event-driven `QUEUE_WAKE`, signed media URL TTL (`media_ttl`), `.session-pid` stale-token recovery, `LibraryStore.sameIgnoringProgress` + `startBackgroundWatch()`, resilient bulk Stop/Retry/Delete, and clearer timeout/404 messages.
 - **HTTP keep-alive pooling (`events.py`)**: Added thread-safe `urllib3.PoolManager` connection reuse in `remote()` (with automatic fallback when `urlopen` is patched in tests or `urllib3` is unavailable) to avoid per-request TLS handshakes during multi-event scans.
 - **Inspector wrapping & async clip export**: Moved `WrapLayout` (with max-width clamping) into `Theme.swift` and applied it to `DownloadInspector`, `EventView.livestreamRow`, and `RecordingsInspector`; moved `DownloadsView.save` MP4 export off `@MainActor` via `FileManager.copyItem` + `replaceItemAt`; added an empty-queue guard in `ScoutingWatchSheet`.
+
+## Slugger Signature Event catalogue (2026-12-07)
+
+- Built in the Louisville middle school event (`VE-V5-26-65538`). The catalogue merges it with cached and refreshed Jumper results by SKU. An isolated engine returned one catalogue entry and loaded 163 matches from the live event service. Verification covered the API.
+- Added the two official Nucor Middle School YouTube recordings for Dec 6 and 7. Existing schedules receive the recordings on load. Saved edits and removals persist across refreshes. Verified both recordings in the running app’s event API. The isolated timing check positioned zero matches because YouTube blocked the recording probes.
+- **Status: WIP (broken).** The Slugger catalogue and built-in recordings do not work yet: YouTube blocks the recording probes, so timing positions 0 matches.

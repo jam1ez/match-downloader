@@ -5,8 +5,58 @@ from email.message import Message
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from events import EventRateLimit, Events, label, normalize, match_format, remote
+from event_streams import normalize_stream, recording_key
 
 class EventTests(unittest.TestCase):
+    def test_slugger_recordings_seed_once_and_preserve_existing_edits(self):
+        sku = 'VE-V5-26-65538'
+        expected = {'2026-12-06': 'youtube:z9TfPwHwjsI', '2026-12-07': 'youtube:fuyF78qDWdY'}
+        with tempfile.TemporaryDirectory() as tmp:
+            events = Events(tmp)
+            event = {'sku': sku, 'matches': [], 'divisions': [{'id': '1', 'name': 'Division 1'}]}
+            existing = normalize_stream(event, {'url': 'https://youtu.be/z9TfPwHwjsI', 'date': '2026-12-06',
+                                                'divisionId': '1', 'label': 'My Sunday recording'})
+            events.write(sku, dict(event, streams=[existing], autoTiming={'checked': 1}))
+            with patch('events.remote', side_effect=AssertionError('cached load must stay offline')):
+                loaded = events.load(sku)
+                self.assertEqual({s['date']: recording_key(s['url']) for s in loaded['streams']}, expected)
+                self.assertEqual(len(loaded['streams']), 2)
+                self.assertEqual(loaded['streams'][0], existing)
+                self.assertIsNone(loaded.get('autoTiming'))
+                events.delete_stream(sku, loaded['streams'][1]['id'])
+                self.assertEqual(events.load(sku)['streams'], [existing])
+            payload = {'data': [{'id': 65538, 'divisions': [{'id': 1, 'name': 'Division 1'}]}]}
+            with patch.object(events, 're_get', side_effect=[payload, {'data': []}] * 2):
+                self.assertEqual(events.load(sku, refresh=True, schedule_only=True)['streams'], [existing])
+                events.remove(sku)
+                fresh = events.load(sku, schedule_only=True)
+                self.assertEqual({s['date']: recording_key(s['url']) for s in fresh['streams']}, expected)
+                self.assertTrue(all(s['divisionId'] == '1' and s['syncMode'] == 'none' for s in fresh['streams']))
+
+    def test_slugger_middle_school_is_available_across_catalogue_refreshes(self):
+        sku = 'VE-V5-26-65538'
+        other_sku = 'RE-V5RC-25-0147'
+        with tempfile.TemporaryDirectory() as tmp:
+            events = Events(tmp)
+            with patch('events.remote', side_effect=ValueError('offline')):
+                offline = events.catalogue()
+                self.assertTrue(offline['offline'])
+                self.assertEqual([event['sku'] for event in offline['events']], [sku])
+                events.write('catalogue', [{'sku': other_sku, 'name': 'Ignite', 'divisions': {}}])
+                self.assertEqual([event['sku'] for event in events.catalogue()['events']], [other_sku, sku])
+                self.assertEqual([event['sku'] for event in events.catalogue(True)['events']], [other_sku, sku])
+            with patch('events.remote', return_value=[{'sku': other_sku}]):
+                refreshed = events.catalogue(True)
+                self.assertFalse(refreshed['offline'])
+                self.assertEqual([event['sku'] for event in refreshed['events']], [other_sku, sku])
+            routes = [{'sku': other_sku}, {'sku': sku, 'label': 'Slugger MS', 'divisionNames': {'1': 'Nucor'}}]
+            with patch('events.remote', return_value=routes):
+                online = events.catalogue(True)
+                self.assertFalse(online['offline'])
+                self.assertEqual([event['sku'] for event in online['events']], [other_sku, sku])
+                self.assertEqual(online['events'][1]['divisions'], {'1': 'Nucor'})
+                self.assertIn('Louisville', online['events'][1]['name'])
+
     def test_schedule_only_load_defers_recording_feed_and_preserves_calibration(self):
         with tempfile.TemporaryDirectory() as tmp:
             events = Events(tmp)
@@ -81,7 +131,7 @@ class EventTests(unittest.TestCase):
             routes=[{'sku':'RE-V5RC-25-0147','label':'Ignite','divisionNames':{'1':'Volcanic','2':'Glacial'}}]
             rows=[{'id':1,'name':'Qualifier #67','divisionId':1,'timestamp':100,'livestreamLink':'https://youtube.com/watch?v=abc'},{'id':2,'name':'Qualifier #67','divisionId':2,'timestamp':200,'livestreamLink':'https://youtube.com/watch?v=xyz'},{'id':3,'name':'QF #1-1','divisionId':1,'timestamp':None}]
             with patch('events.remote',side_effect=[routes,rows,ValueError('official unavailable')]):
-                self.assertEqual(len(events.catalogue()['events']),1)
+                self.assertIn('RE-V5RC-25-0147', [event['sku'] for event in events.catalogue()['events']])
                 d=events.load('https://events.vex.com/RE-V5RC-25-0147.html')
             self.assertEqual(len(d['matches']),3)
             self.assertEqual({m['division'] for m in d['matches']},{'Volcanic','Glacial'})
