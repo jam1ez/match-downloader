@@ -1,0 +1,36 @@
+#!/bin/bash
+# Repo verify: Python tests, preview page test, native build. Exit non-zero on any failure.
+cd "$(dirname "$0")" || exit 1
+fail=0
+step() { echo; echo "== $1"; }
+
+py=.venv/bin/python
+if [[ ! -x $py ]]; then  # in a worktree: use the main checkout's venv
+  py="$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd)/.venv/bin/python"
+fi
+step "Python tests (unittest, $py)"
+if [[ -x $py ]]; then
+  "$py" -m unittest discover -s tests || fail=1
+else
+  echo "FAIL: .venv/bin/python missing (run Setup.command)"; fail=1
+fi
+
+step "Preview page test (node --test tests/test_preview.mjs)"
+if command -v node >/dev/null; then
+  node --test tests/test_preview.mjs || fail=1
+else
+  echo "FAIL: node not found"; fail=1
+fi
+
+# README/DEBUGGING document `swift build --disable-sandbox` with this DEVELOPER_DIR.
+step "Native build (swift build --disable-sandbox, mac/)"
+DEV="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+if [[ -d "$DEV" ]]; then
+  DEVELOPER_DIR="$DEV" swift build --package-path mac --disable-sandbox || fail=1
+else
+  echo "SKIPPED: Xcode not found at $DEV"
+fi
+
+echo
+if [[ $fail -eq 0 ]]; then echo "VERIFY PASS"; else echo "VERIFY FAIL"; fi
+exit $fail
