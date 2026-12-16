@@ -34,3 +34,10 @@ Runs Python tests, the preview node test, and `swift build --disable-sandbox`. R
 | No bypassing login/DRM/embed restrictions (no cookie or referer workarounds) | judgment |
 | Add a short entry to docs/PROGRESS.md for each fix (cause, fix, what was and wasn't verified) | judgment |
 | Say what was not verified by eye (visual UI) or live (real YouTube/Vimeo/BoxCast) | judgment |
+
+## Also
+- `MatchCore` imports only Foundation so a future iOS viewer can share it; AppKit, NSWorkspace and process launching stay in the app target.
+- Other work is often uncommitted in this tree: stage only your own hunks.
+- For bug fixes follow `docs/DEBUGGING.md`: reproduce first, then run the checks for the layer you changed.
+- Python is compact, each module opens with a docstring stating its job; yt-dlp is the only pip dependency.
+- Release: `mac/scripts/package-release.sh <version>` builds from committed HEAD into `dist/`.
