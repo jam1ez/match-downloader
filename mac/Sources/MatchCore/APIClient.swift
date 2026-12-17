@@ -72,8 +72,15 @@ public struct APIClient: Sendable {
     public func catalogue(refresh: Bool = false) async throws -> Catalogue {
         try await post("api/events/catalogue", ["refresh": refresh])
     }
-    public func loadEvent(sku: String, refresh: Bool = false) async throws -> EventDetail {
-        try await post("api/events/load", Body(["sku": .string(sku), "refresh": .bool(refresh)]))
+    public func loadEvent(sku: String, refresh: Bool = false, scheduleOnly: Bool = false) async throws -> EventDetail {
+        try await post("api/events/load", Body(["sku": .string(sku), "refresh": .bool(refresh), "scheduleOnly": .bool(scheduleOnly)]))
+    }
+    public func searchEvents(query: String, program: String = "", allSeasons: Bool = true) async throws -> ScoutingEventSearchResponse {
+        try await post("api/events/search", Body([
+            "query": .string(query),
+            "program": .string(program),
+            "allSeasons": .bool(allSeasons)
+        ]))
     }
     /// Hides a saved event from the main list (or brings it back). Its schedule stays on this Mac.
     public func archiveEvent(sku: String, archived: Bool) async throws {
@@ -113,6 +120,136 @@ public struct APIClient: Sendable {
     // MARK: Preview
 
     public func previewSource(url: String) async throws -> PreviewSource { try await post("api/preview/source", ["url": url]) }
+
+    // MARK: Scouting
+
+    public func scoutingPlans() async throws -> ScoutingPlansResponse { try await post("api/scouting/plans", [String: String]()) }
+    public func saveScoutingPlan(_ plan: ScoutingPlan) async throws -> ScoutingPlan { try await post("api/scouting/plans/save", plan) }
+    public func deleteScoutingPlan(id: String) async throws { let _: OK = try await post("api/scouting/plans/delete", ["id": id]) }
+    public func scoutingTeamEvents(number: String, program: String) async throws -> ScoutingTeamEventsResponse {
+        try await post("api/scouting/team-events", ["number": number, "program": program])
+    }
+    public func scoutingEventRoster(eventID: Int? = nil, sku: String? = nil) async throws -> ScoutingEventRosterResponse {
+        var payload: [String: JSONValue] = [:]
+        if let eventID { payload["eventId"] = .number(Double(eventID)) }
+        if let sku, !sku.isEmpty { payload["sku"] = .string(sku) }
+        return try await post("api/scouting/event-roster", Body(payload))
+    }
+    public func scoutingSearchEvents(query: String, program: String, season: String? = nil, seasonId: Int? = nil) async throws -> ScoutingEventSearchResponse {
+        var payload: [String: JSONValue] = ["query": .string(query), "program": .string(program)]
+        if let season, !season.isEmpty { payload["season"] = .string(season) }
+        if let seasonId { payload["seasonId"] = .number(Double(seasonId)) }
+        return try await post("api/scouting/events/search", Body(payload))
+    }
+    public func setVEXEventsAPIKey(_ key: String) async throws {
+        let _: OK = try await post("api/events/api-key", ["key": key])
+    }
+    public func scoutingStartDiscovery(planID: String, refresh: Bool = false, retryFailedOnly: Bool = false,
+                                       checkRemaining: Bool = false, mode: ScoutingScanMode = .full,
+                                       savedTeams: [String] = []) async throws -> ScoutingDiscoverySnapshot {
+        try await post("api/scouting/discovery/start", Body([
+            "planId": .string(planID),
+            "refresh": .bool(refresh),
+            "retryFailedOnly": .bool(retryFailedOnly),
+            "checkRemaining": .bool(checkRemaining),
+            "mode": .string(mode.rawValue),
+            "savedTeams": .array(savedTeams.map(JSONValue.string))
+        ]))
+    }
+    public func scoutingDiscoveryStatus(planID: String) async throws -> ScoutingDiscoverySnapshot {
+        try await post("api/scouting/discovery/status", ["planId": planID])
+    }
+    private struct DiscoveryPollResponse: Decodable {
+        let snapshot: ScoutingDiscoverySnapshot?
+        let delta: Delta?
+
+        init(from decoder: Decoder) throws {
+            let body = try decoder.container(keyedBy: CodingKeys.self)
+            delta = try body.decodeIfPresent(Delta.self, forKey: .delta)
+            let unchanged = try body.decodeIfPresent(Bool.self, forKey: .unchanged) == true
+            if delta != nil || unchanged {
+                snapshot = nil
+            } else {
+                snapshot = try ScoutingDiscoverySnapshot(from: decoder)
+            }
+        }
+
+        struct Delta: Decodable {
+            let baseUpdatedAt: Double
+            var snapshot: ScoutingDiscoverySnapshot
+            let eventOrder: [String]?
+        }
+        private enum CodingKeys: String, CodingKey { case unchanged, delta }
+    }
+    public func scoutingDiscoveryUpdate(from previous: ScoutingDiscoverySnapshot) async throws -> ScoutingDiscoverySnapshot? {
+        guard let stamp = previous.updatedAt else { return try await scoutingDiscoveryStatus(planID: previous.planId) }
+        let reply: DiscoveryPollResponse = try await post("api/scouting/discovery/status", Body([
+            "planId": .string(previous.planId), "sinceUpdatedAt": .number(stamp), "delta": .bool(true)
+        ]))
+        guard var delta = reply.delta else { return reply.snapshot }
+        guard delta.baseUpdatedAt == stamp else { return try await scoutingDiscoveryStatus(planID: previous.planId) }
+        var rows = Dictionary(previous.events.map { ($0.sku, $0) }, uniquingKeysWith: { _, latest in latest })
+        for entry in delta.snapshot.events { rows[entry.sku] = entry }
+        let keys = delta.eventOrder ?? previous.events.map(\.sku)
+        delta.snapshot.events = keys.compactMap { rows[$0] }
+        return delta.snapshot
+    }
+    public func scoutingDiscoveryUpdate(planID: String, sinceUpdatedAt: Double) async throws -> ScoutingDiscoverySnapshot? {
+        let result: DiscoveryPollResponse = try await post("api/scouting/discovery/status", Body([
+            "planId": .string(planID),
+            "sinceUpdatedAt": .number(sinceUpdatedAt)
+        ]))
+        return result.snapshot
+    }
+    public func scoutingCancelDiscovery(planID: String) async throws -> ScoutingDiscoverySnapshot {
+        try await post("api/scouting/discovery/cancel", ["planId": planID])
+    }
+    public func scoutingRecheckEvent(planID: String, sku: String) async throws -> ScoutingDiscoverySnapshot {
+        try await post("api/scouting/discovery/recheck-event", ["planId": planID, "sku": sku])
+    }
+    public func scoutingSaveRecording(planID: String, sku: String, stream: StreamDraft) async throws -> ScoutingDiscoverySnapshot {
+        let streamPayload = JSONValue.object([
+            "id": stream.id.map(JSONValue.string) ?? .null,
+            "label": .string(stream.label),
+            "url": .string(stream.url),
+            "divisionId": .string(stream.divisionId),
+            "date": .string(stream.date),
+            "field": .string(stream.field),
+            "syncMode": .string(stream.syncMode),
+            "basis": .string(stream.basis),
+            "offset": .number(stream.offset),
+            "duration": stream.duration.map(JSONValue.number) ?? .null,
+            "enabled": .bool(stream.enabled),
+            "firstMatch": .string(stream.firstMatch),
+            "lastMatch": .string(stream.lastMatch),
+            "anchorKey": .string(stream.anchorKey),
+            "anchorPosition": .number(stream.anchorPosition),
+            "wallStart": .string(stream.wallStart),
+            "fillOnly": .bool(stream.fillOnly),
+            "metadata": stream.metadata
+        ])
+        return try await post("api/scouting/discovery/save-recording", Body([
+            "planId": .string(planID),
+            "sku": .string(sku),
+            "stream": streamPayload
+        ]))
+    }
+    public func scoutingCalibrateMatch(planID: String, sku: String, matchKey: String, url: String, timestamp: Double, mapToRecording: Bool = false) async throws -> ScoutingDiscoverySnapshot {
+        try await post("api/scouting/discovery/calibrate-match", Body([
+            "planId": .string(planID),
+            "sku": .string(sku),
+            "key": .string(matchKey),
+            "url": .string(url),
+            "timestamp": .number(timestamp),
+            "mapToRecording": .bool(mapToRecording)
+        ]))
+    }
+    public func scoutingFindTeamAppearances(planID: String, teamNumber: String) async throws -> ScoutingTeamAppearanceResponse {
+        try await post("api/scouting/discovery/find-team-events", ["planId": planID, "teamNumber": teamNumber])
+    }
+    public func scoutingQueue(_ request: ScoutingQueueRequest) async throws -> ScoutingQueueResponse {
+        try await post("api/scouting/queue", request)
+    }
 
     // MARK: Clips
 
@@ -180,14 +317,21 @@ public struct APIClient: Sendable {
         do { (data, response) = try await session.data(for: request) }
         catch is CancellationError { throw CancellationError() }
         catch let e as URLError where e.code == .cancelled { throw CancellationError() }
+        catch let e as URLError where e.code == .timedOut {
+            // A slow lookup (event load, automatic timing) can outlast the timeout while the engine is fine.
+            throw APIError.unreachable("This is taking longer than expected. The engine may still finish it; check again in a moment.")
+        }
         catch {
             throw APIError.unreachable("Match Downloader’s engine isn’t responding. Reopen the app to restart it.")
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            let message = status == 404
+            let sent = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
+            // A bare "Not found" is an unknown route (an older engine); anything else explains itself,
+            // such as a download that was deleted in another window.
+            let message = status == 404 && (sent == nil || sent == "Not found")
                 ? "The engine doesn’t support this yet. It may be an older copy still running in the background. Quit it and reopen Match Downloader."
-                : (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
+                : sent
             throw APIError.server(message ?? "The request failed.", status: status)
         }
         do { return try JSONDecoder().decode(T.self, from: data) }

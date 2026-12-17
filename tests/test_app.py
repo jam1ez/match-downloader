@@ -179,6 +179,8 @@ class Tests(unittest.TestCase):
         from unittest.mock import patch
         ids=['par1','par2','par3','par4']
         with jobs.db() as c:
+            # Jobs other tests left queued (they now survive an engine restart) would join this run.
+            c.execute("UPDATE clips SET status='cancelled' WHERE status='queued'")
             for n,i in enumerate(ids):c.execute("INSERT INTO clips(id,title,url,start,end,notes,status,detail,created) VALUES(?,?,?,?,?,?,?,?,?)",(i,'t','u',0,1,'','queued','',100+n))
         lock=threading.Lock();state={'now':0,'peak':0,'done':[]}
         def fake(id):
@@ -445,15 +447,56 @@ class Tests(unittest.TestCase):
             calls.append(args[0])
             if len(calls)==1:raise RuntimeError('[https @ 0x1] HTTP error 403 Forbidden\nError opening input files: Server returned 403 Forbidden (access denied)\nERROR: ffmpeg exited with code 8')
             (jobs.DATA/id/('source.mp4' if args[0]==sys.executable else 'clip.tmp.mp4')).write_bytes(b'x')
-        with patch.object(jobs,'run',side_effect=flaky):jobs.worker(clip)
+        with patch.object(jobs,'shared_recording',return_value=None), patch.object(jobs,'run',side_effect=flaky):jobs.worker(clip)
         with jobs.db() as c:row=c.execute('SELECT status,detail FROM clips WHERE id=?',(clip,)).fetchone()
         self.assertEqual(row['status'],'ready',row['detail']);self.assertEqual(calls[:2],[sys.executable,sys.executable])
     def test_permanent_download_failure_is_not_retried(self):
         from unittest.mock import patch
         clip=self.post('/api/clips',{'title':'Private','url':'https://example.com/a.mp4','start':0,'end':3})['id']
-        with patch.object(jobs,'run',side_effect=RuntimeError('ERROR: [youtube] abc: Private video')) as r:jobs.worker(clip)
+        with patch.object(jobs,'shared_recording',return_value=None), patch.object(jobs,'run',side_effect=RuntimeError('ERROR: [youtube] abc: Private video')) as r:jobs.worker(clip)
         self.assertEqual(r.call_count,1)
         with jobs.db() as c:self.assertEqual(c.execute('SELECT status FROM clips WHERE id=?',(clip,)).fetchone()[0],'failed')
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg required')
+    def test_shared_recording_cuts_start_at_the_requested_frame(self):
+        from unittest.mock import patch
+        source_id = uuid_hex()
+        folder = jobs.DATA / source_id
+        folder.mkdir()
+        subprocess.run([
+            'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=red:size=160x96:rate=24:duration=3',
+            '-f', 'lavfi', '-i', 'color=blue:size=160x96:rate=24:duration=3', '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0',
+            '-c:v', 'libx264', '-g', '240', '-sc_threshold', '0', '-pix_fmt', 'yuv420p',
+            str(folder / 'clip.mp4'),
+        ], check=True)
+        audio_id = uuid_hex()
+        audio_folder = jobs.DATA / audio_id
+        audio_folder.mkdir()
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=6',
+                        '-c:a', 'aac', str(audio_folder / 'clip.mp4')], check=True)
+        url = 'https://vimeo.com/' + str(int(source_id[:12], 16))
+        fixture = jobs.RecordingSource(self.base + '/video/' + source_id, self.base + '/video/' + audio_id, duration=6)
+        with patch.object(jobs, 'resolve_recording', return_value=fixture) as resolve, patch.object(
+            jobs, 'download_with_retries', side_effect=AssertionError('compatible sections should use one encode')
+        ):
+            for offset, color in ((1.25, 0), (4.25, 2)):
+                clip = self.post('/api/clips', {'title': 'Range test', 'url': url, 'start': offset, 'end': offset + 1})['id']
+                jobs.process_clip(clip)
+                with jobs.db() as db:
+                    row = db.execute('SELECT status,detail,source_start FROM clips WHERE id=?', (clip,)).fetchone()
+                self.assertEqual(row['status'], 'ready', row['detail'])
+                self.assertEqual(row['source_start'], offset)
+                pixel = subprocess.check_output([
+                    'ffmpeg', '-v', 'error', '-i', str(jobs.DATA / clip / 'clip.mp4'),
+                    '-vf', 'scale=1:1,format=rgb24', '-frames:v', '1', '-f', 'rawvideo', 'pipe:1',
+                ])
+                self.assertEqual(pixel.index(max(pixel)), color)
+                audio = subprocess.check_output([
+                    'ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_name',
+                    '-of', 'default=noprint_wrappers=1:nokey=1', str(jobs.DATA / clip / 'clip.mp4'),
+                ])
+                self.assertEqual(audio.strip(), b'aac')
+            resolve.assert_called_once()
     def test_failure(self):
         clip=self.post('/api/clips',{'title':'Bad source','url':'http://127.0.0.1:1/missing.mp4','start':0,'end':3})['id']; jobs.worker(clip)
         with jobs.db() as c:self.assertEqual(c.execute('SELECT status FROM clips WHERE id=?',(clip,)).fetchone()[0],'failed')

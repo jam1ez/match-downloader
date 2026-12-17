@@ -20,3 +20,5 @@ Watermarks Cleaned/
 
 # Release zips from mac/scripts/package-release.sh
 /dist/
+# filled with links by ai-context's ai-install --repo
+.claude/skills/

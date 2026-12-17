@@ -99,3 +99,56 @@ struct StatusDot: View {
         }
     }
 }
+
+struct WrapLayout: Layout {
+    var spacing: CGFloat = 8
+    var lineSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        let itemProposal = maxWidth.isFinite ? ProposedViewSize(width: maxWidth, height: nil) : .unspecified
+        var usedWidth: CGFloat = 0
+        var totalHeight: CGFloat = 0
+        var lineWidth: CGFloat = 0
+        var lineHeight: CGFloat = 0
+
+        for subview in subviews {
+            let raw = subview.sizeThatFits(.unspecified)
+            let size = raw.width > maxWidth ? subview.sizeThatFits(itemProposal) : raw
+            if lineWidth > 0 && lineWidth + spacing + size.width > maxWidth + 0.5 {
+                usedWidth = max(usedWidth, lineWidth)
+                totalHeight += lineHeight + lineSpacing
+                lineWidth = size.width
+                lineHeight = size.height
+            } else {
+                lineWidth = lineWidth == 0 ? size.width : lineWidth + spacing + size.width
+                lineHeight = max(lineHeight, size.height)
+            }
+        }
+        usedWidth = max(usedWidth, lineWidth)
+        if !subviews.isEmpty { totalHeight += lineHeight }
+        let finalWidth = maxWidth.isFinite ? min(usedWidth, maxWidth) : usedWidth
+        return CGSize(width: finalWidth, height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxWidth = bounds.width
+        let itemProposal = ProposedViewSize(width: maxWidth, height: nil)
+        var x = bounds.minX
+        var y = bounds.minY
+        var lineHeight: CGFloat = 0
+
+        for subview in subviews {
+            let raw = subview.sizeThatFits(.unspecified)
+            let size = raw.width > maxWidth ? subview.sizeThatFits(itemProposal) : raw
+            if x > bounds.minX && x + size.width > bounds.maxX + 0.5 {
+                x = bounds.minX
+                y += lineHeight + lineSpacing
+                lineHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(width: min(size.width, maxWidth), height: size.height))
+            x += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
+        }
+    }
+}

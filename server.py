@@ -16,6 +16,7 @@ from jobs import (
     PROCESSES,
     QUIT_WHEN_IDLE,
     ROOT,
+    SCOUTING,
     TOKEN,
     active_jobs,
     db,
@@ -24,7 +25,17 @@ from jobs import (
     source_url,
     terminate,
     update,
+    wake_queue,
 )
+
+EVENT_API_KEY = os.environ.pop('VEX_EVENTS_API_KEY', '').strip()
+LEGACY_EVENT_API_KEY = os.environ.pop('ROBOTEVENTS_API_KEY', '').strip()
+configured_vex_key = ''
+
+
+def event_api_key():
+    return configured_vex_key or EVENT_API_KEY or LEGACY_EVENT_API_KEY
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
@@ -82,6 +93,7 @@ class Handler(BaseHTTPRequestHandler):
     def range_error(self,size):
         self.send_response(416); self.send_header('Content-Range',f'bytes */{size}'); self.end_headers()
     def do_POST(self):
+        global configured_vex_key
         if not self.valid_host() or self.headers.get('X-Scout-Token')!=TOKEN: return self.json({'error':'Forbidden'},403)
         try:
             n=int(self.headers.get('Content-Length','0'))
@@ -128,7 +140,12 @@ class Handler(BaseHTTPRequestHandler):
                     if not saved:raise
                     data={'events':[],'cached':True,'offline':True}
                 saved_keys={e['sku'] for e in saved};known={e['sku'] for e in data['events']};archived=EVENTS.archived()
-                for e in data['events']:e['saved']=e['sku'] in saved_keys;e['custom']=False;e['archived']=e['sku'] in saved_keys and e['sku'] in archived
+                saved_by_sku = {e['sku']: e for e in saved}
+                for e in data['events']:
+                    sku = e['sku']
+                    e.update(saved=sku in saved_keys, custom=False, archived=sku in saved_keys and sku in archived)
+                    if sku in saved_by_sku:
+                        e.update({k: saved_by_sku[sku].get(k) for k in ('start', 'end')})
                 data['events'] += [dict(e,saved=True,custom=True,archived=e['sku'] in archived) for e in saved if e['sku'] not in known]
                 season=worlds_season()
                 if season:
@@ -143,7 +160,68 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/events/remove':
                 return self.json(EVENTS.remove(body.get('sku','')))
             if path=='/api/events/load':
-                return self.json(EVENTS.load(body.get('sku',''),bool(body.get('refresh')),os.environ.get('ROBOTEVENTS_API_KEY','')))
+                if body.get('scheduleOnly') is True:
+                    return self.json(EVENTS.load(body.get('sku',''),bool(body.get('refresh')),event_api_key(),schedule_only=True))
+                return self.json(EVENTS.load(body.get('sku',''),bool(body.get('refresh')),event_api_key()))
+            if path=='/api/events/search':
+                return self.json(SCOUTING.search_events(
+                    body.get('query',''),
+                    body.get('program',''),
+                    body.get('season',''),
+                    body.get('seasonId'),
+                    EVENTS,
+                    event_api_key(),
+                    all_seasons=body.get('allSeasons', True) is not False,
+                ))
+            if path=='/api/events/api-key':
+                key = body.get('key')
+                if not isinstance(key, str) or len(key) > 4096 or any(not 33 <= ord(c) <= 126 for c in key.strip()):
+                    raise ValueError('Paste a valid VEX Events API key.')
+                configured_vex_key = key.strip()
+                return self.json({'ok': True})
+            if path=='/api/scouting/plans':
+                return self.json(SCOUTING.list_plans())
+            if path=='/api/scouting/plans/save':
+                return self.json(SCOUTING.save_plan(body.get('plan') if isinstance(body.get('plan'),dict) else body))
+            if path=='/api/scouting/plans/delete':
+                return self.json(SCOUTING.delete_plan(body.get('id','')))
+            if path=='/api/scouting/team-events':
+                return self.json(SCOUTING.team_events(body.get('number'),body.get('program'),EVENTS,event_api_key()))
+            if path=='/api/scouting/event-roster':
+                return self.json(SCOUTING.event_roster(body.get('eventId'),EVENTS,event_api_key(),sku=body.get('sku')))
+            if path=='/api/scouting/events/search':
+                return self.json(SCOUTING.search_events(body.get('query',''),body.get('program','V5RC'),body.get('season',''),body.get('seasonId'),EVENTS,event_api_key(),all_seasons=bool(body.get('allSeasons'))))
+            if path=='/api/scouting/discovery/start':
+                return self.json(SCOUTING.start_discovery(body.get('planId',''), EVENTS, event_api_key(),
+                    refresh=bool(body.get('refresh')), retry_failed_only=bool(body.get('retryFailedOnly')),
+                    check_remaining=bool(body.get('checkRemaining')), mode=body.get('mode','full'),
+                    saved_teams=body.get('savedTeams')))
+            if path=='/api/scouting/discovery/status':
+                return self.json(SCOUTING.discovery_status(body.get('planId',''), body.get('sinceUpdatedAt'), body.get('delta') is True))
+            if path=='/api/scouting/discovery/cancel':
+                return self.json(SCOUTING.cancel_discovery(body.get('planId','')))
+            if path=='/api/scouting/discovery/recheck-event':
+                return self.json(SCOUTING.recheck_event(body.get('planId',''),body.get('sku',''),EVENTS,event_api_key()))
+            if path=='/api/scouting/discovery/save-recording':
+                return self.json(SCOUTING.save_scouting_recording(body.get('planId',''),body.get('sku',''),body.get('stream'),EVENTS))
+            if path=='/api/scouting/discovery/calibrate-match':
+                return self.json(SCOUTING.calibrate_scouting_match(body.get('planId',''),body.get('sku',''),body.get('key',''),source_url(body.get('url','')),seconds(body.get('timestamp')),bool(body.get('mapToRecording')),EVENTS))
+            if path=='/api/scouting/discovery/find-team-events':
+                return self.json(SCOUTING.find_team_appearances(body.get('planId',''),body.get('teamNumber',''),EVENTS,event_api_key()))
+            if path=='/api/scouting/queue':
+                clean_sku,prepared,rejected=SCOUTING.prepare_queue(body.get('planId',''),body.get('sku',''),body.get('keys'),EVENTS,body)
+                added=[];accepted_keys=[];skipped=[];existing_map={}
+                with LOCK,db() as c:
+                    for key,item in prepared:
+                        existing=c.execute("SELECT id,status FROM clips WHERE event_ref=? AND match_ref=? AND status!='cancelled'",(item[9],item[10])).fetchone()
+                        if existing:
+                            skipped.append(key)
+                            existing_map[key]={'id':existing['id'],'status':existing['status']}
+                            continue
+                        c.execute('INSERT INTO clips(id,title,url,start,end,notes,status,detail,created,event_ref,match_ref,clip_mode,detect_settings) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',item)
+                        added.append(item[0]);accepted_keys.append(key)
+                wake_queue()
+                return self.json({'sku':clean_sku,'added':added,'acceptedKeys':accepted_keys,'skipped':skipped,'existing':existing_map,'rejected':rejected},201 if added else 200)
             if path=='/api/events/recording':
                 return self.json(EVENTS.map_recording(body.get('sku',''),body.get('key',''),source_url(body.get('url','')),seconds(body.get('timestamp'))))
             if path=='/api/events/calibrate':
@@ -194,6 +272,7 @@ class Handler(BaseHTTPRequestHandler):
                         existing=c.execute("SELECT id FROM clips WHERE event_ref=? AND match_ref=? AND status!='cancelled'",(item[9],item[10])).fetchone()
                         if existing:skipped.append(item[10]);continue
                         c.execute('INSERT INTO clips(id,title,url,start,end,notes,status,detail,created,event_ref,match_ref,clip_mode,detect_settings) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',item);added.append(item[0])
+                wake_queue()
                 return self.json({'added':added,'skipped':skipped},201)
             if path=='/api/clips':
                 url=source_url(body.get('url','')); start=seconds(body.get('start')); end=seconds(body.get('end'))
@@ -202,13 +281,16 @@ class Handler(BaseHTTPRequestHandler):
                 if not title: raise ValueError('Enter a match name')
                 id=uuid.uuid4().hex
                 with LOCK,db() as c: c.execute('INSERT INTO clips(id,title,url,start,end,notes,status,detail,created) VALUES(?,?,?,?,?,?,?,?,?)',(id,title,url,start,end,str(body.get('notes',''))[:10000],'queued','Waiting in queue',time.time()))
+                wake_queue()
                 return self.json({'id':id},201)
             m=re.fullmatch(r'/api/clips/([a-f0-9]{32})/(retry|cancel|delete|notes|bounds|adjust)',path)
             if not m: return self.json({'error':'Not found'},404)
             id,action=m.groups()
             with LOCK:
                 with db() as c: row=c.execute('SELECT * FROM clips WHERE id=?',(id,)).fetchone()
-                if not row: return self.json({'error':'Not found'},404)
+                if not row: return self.json({'error':'That download no longer exists. It may have been deleted in another window.'},404)
+                if action=='cancel' and row['status'] not in (*ACTIVE_STATUSES,'needs_review'):
+                    raise ValueError('This download already finished, so there is nothing to stop.')
                 if action=='bounds':
                     if id in BUSY or row['status']!='needs_review':raise ValueError('The review window is not ready yet')
                     analysis=json.loads(row['analysis_json'] or '{}')

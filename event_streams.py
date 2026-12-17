@@ -141,12 +141,17 @@ def neighbor_estimates(event):
     or beyond a known duration are never produced.
     """
     durations=event.get('recordingDurations') or {}
+    keys = {}
+    def key_for(url):
+        if url not in keys:
+            keys[url] = recording_key(url)
+        return keys[url]
     timed={};latest={}
     for m in event.get('matches',[]):
         base=m.get('_baseVideo') or {}
         t=match_time(m)
         if base.get('available') and isinstance(base.get('timestamp'),(int,float)):
-            key=recording_key(base['url']);latest[key]=max(latest.get(key,0),base['timestamp'])
+            key=key_for(base['url']);latest[key]=max(latest.get(key,0),base['timestamp'])
             if t:timed.setdefault((m['divisionId'],match_date(m)),[]).append((t,base['timestamp'],base['url'],m))
     result={}
     for m in event.get('matches',[]):
@@ -159,7 +164,7 @@ def neighbor_estimates(event):
         nt,npos,url,neighbor=min(pool,key=lambda p:abs((p[0]-t).total_seconds()))
         gap=(t-nt).total_seconds()
         if abs(gap)>NEIGHBOR_GAP:continue
-        key=recording_key(url);position=npos+gap;duration=durations.get(key)
+        key=key_for(url);position=npos+gap;duration=durations.get(key)
         # Feeds stop timing matches where a recording ends, so going past the
         # last fed position needs the recording's measured length.
         if position<0 or (duration and position>=duration) or (not duration and position>latest.get(key,0)):continue

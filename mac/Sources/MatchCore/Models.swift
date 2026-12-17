@@ -47,6 +47,32 @@ public struct Clip: Codable, Sendable, Hashable, Identifiable {
     /// How far a running download has got. Present only while the job is active.
     public var progress: ClipProgress?
 
+    public init(
+        id: String,
+        title: String = "",
+        url: String = "",
+        start: Double = 0,
+        end: Double = 180,
+        notes: String? = nil,
+        status: String = "ready",
+        detail: String? = nil,
+        created: Double = 0,
+        eventRef: String? = nil,
+        matchRef: String? = nil,
+        clipMode: String? = nil,
+        sourceStart: Double? = nil,
+        analysisJSON: String? = nil,
+        detectSettings: String? = nil,
+        bytes: Int = 0,
+        progress: ClipProgress? = nil
+    ) {
+        self.id = id; self.title = title; self.url = url; self.start = start; self.end = end
+        self.notes = notes; self.status = status; self.detail = detail; self.created = created
+        self.eventRef = eventRef; self.matchRef = matchRef; self.clipMode = clipMode
+        self.sourceStart = sourceStart; self.analysisJSON = analysisJSON
+        self.detectSettings = detectSettings; self.bytes = bytes; self.progress = progress
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, title, url, start, end, notes, status, detail, created, bytes, progress
         case eventRef = "event_ref", matchRef = "match_ref", clipMode = "clip_mode"
@@ -113,10 +139,14 @@ public struct CatalogueEvent: Codable, Sendable, Hashable, Identifiable {
     public var custom: Bool
     /// Put away by the user: still saved on this Mac, listed under Archived.
     public var archived: Bool?
+    public var start: String?
+    public var end: String?
     public var isArchived: Bool { saved && archived == true }
     public var id: String { sku }
-    public init(sku: String, name: String, saved: Bool, custom: Bool = false, archived: Bool? = nil) {
+    public init(sku: String, name: String, saved: Bool, custom: Bool = false, archived: Bool? = nil,
+                start: String? = nil, end: String? = nil) {
         self.sku = sku; self.name = name; self.saved = saved; self.custom = custom; self.archived = archived
+        self.start = start; self.end = end
     }
 }
 
@@ -312,6 +342,7 @@ public struct EventDetail: Codable, Sendable, Hashable, Identifiable {
     public var streams: [Recording]?
     public var streamChoices: [String: String]?
     public var discovery: Discovery?
+    public var recordingFeedPending: Bool?
     public var autoTiming: AutoTiming?
     public var recordingDurations: [String: Double]?
     public var days: [String]?
@@ -323,7 +354,7 @@ public struct EventDetail: Codable, Sendable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case sku, name, divisions, matches, fetched, warning, cached, start, end, program, location
-        case sourceUrl, streams, streamChoices, discovery, autoTiming, recordingDurations, days, streamSummary, timingOffset
+        case sourceUrl, streams, streamChoices, discovery, recordingFeedPending, autoTiming, recordingDurations, days, streamSummary, timingOffset
         case eventID = "id"
     }
 

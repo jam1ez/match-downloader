@@ -4,6 +4,7 @@ import MatchCore
 struct WorkspaceActions {
     var addEvents: () -> Void
     var clipFromLink: () -> Void
+    var openScouting: (() -> Void)? = nil
 }
 struct MatchActions {
     var preview: () -> Void
@@ -11,6 +12,7 @@ struct MatchActions {
     var download: () -> Void
     var hasVideo: Bool
     var singleMatch: Bool
+    var canDownload: Bool? = nil
 }
 private struct WorkspaceActionsKey: FocusedValueKey { typealias Value = WorkspaceActions }
 private struct MatchActionsKey: FocusedValueKey { typealias Value = MatchActions }
@@ -27,12 +29,14 @@ struct MatchCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Window") { openWindow(id: "workspace") }.keyboardShortcut("n", modifiers: [.command, .shift])
             Button("Add Events…") { workspace?.addEvents() }.keyboardShortcut("n").disabled(workspace == nil)
+            Button("Scouting") { workspace?.openScouting?() }.disabled(workspace?.openScouting == nil)
             Button("Clip from Link…") { workspace?.clipFromLink() }.keyboardShortcut("l").disabled(workspace == nil)
         }
         CommandMenu("Match") {
             Button("Preview") { match?.preview() }.keyboardShortcut("p", modifiers: [.command, .shift]).disabled(match?.hasVideo != true)
             Button("Set Video Position…") { match?.position() }.keyboardShortcut("t", modifiers: [.command, .shift]).disabled(match?.singleMatch != true)
-            Button("Download…") { match?.download() }.keyboardShortcut("d").disabled(match?.hasVideo != true)
+            Button("Download…") { match?.download() }.keyboardShortcut("d")
+                .disabled(!(match?.canDownload ?? (match?.hasVideo == true)))
         }
         SidebarCommands()
         InspectorCommands()

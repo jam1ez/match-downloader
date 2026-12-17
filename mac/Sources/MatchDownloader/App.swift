@@ -50,17 +50,25 @@ struct MatchDownloaderApp: App {
                 do {
                     let configuration = try BackendConfiguration()
                     if CommandLine.arguments.contains(where: { $0.hasPrefix("--verify-") || $0 == "--smoke-test" }) {
-                        guard configuration.port == 8799, configuration.data.resolvingSymlinksInPath() != configuration.root.appendingPathComponent("library").resolvingSymlinksInPath() else {
-                            throw APIError.badResponse("Verification requires a copied library and port 8799.")
+                        let explicitSmokePort = CommandLine.arguments.contains("--smoke-test")
+                            && CommandLine.arguments.contains("--port") && configuration.port != 8766
+                        guard configuration.port == 8799 || explicitSmokePort,
+                              configuration.data.resolvingSymlinksInPath() != configuration.root.appendingPathComponent("library").resolvingSymlinksInPath() else {
+                            throw APIError.badResponse("Verification requires a copied library and port 8799, or an explicit test port for --smoke-test.")
                         }
                     }
                     let backend = BackendProcess(configuration: configuration)
                     delegate.backend = backend
                     try await backend.start()
+                    if !CommandLine.arguments.contains(where: { $0.hasPrefix("--verify-") || $0 == "--smoke-test" }) {
+                        do { try await backend.configuration.client.setVEXEventsAPIKey(try VEXEventsCredential.read() ?? "") }
+                        catch { store.error = "Couldn’t apply the saved VEX Events key. Open Settings → Events to try again." }
+                    }
                     store.client = backend.configuration.client
                     try await store.refresh()
                     let library = try await backend.configuration.client.library()
                     message = "\(library.clips.count) downloads in your library"; ready = true
+                    store.startBackgroundWatch()
                     if CommandLine.arguments.contains("--verify-recordings") {
                         try await Verification.recordings(backend.configuration.client)
                         print("VERIFY_RECORDINGS_PASS")
@@ -78,13 +86,15 @@ struct MatchDownloaderApp: App {
                     }
                     if CommandLine.arguments.contains("--smoke-test") {
                         print("MATCH_NATIVE_READY owned=\(backend.process != nil)")
-                        try await Task.sleep(for: .seconds(1))
+                        try await Task.sleep(for: .milliseconds(300))
+                        backend.stop()
                         NSApplication.shared.terminate(nil)
                     }
                 } catch { message = error.localizedDescription; if CommandLine.arguments.contains(where: { $0.hasPrefix("--verify-") || $0 == "--smoke-test" }) { print("VERIFY_FAILED: \(message)"); NSApplication.shared.terminate(nil) } }
             }
         }
         .defaultSize(width: 1280, height: 800)
+        .defaultLaunchBehavior(.presented)
         .commands { MatchCommands() }
         Settings { AppSettings(library: store) }
         WindowGroup(for: PreviewItem.self) { $item in if let item { PreviewWindow(item: item) } }
